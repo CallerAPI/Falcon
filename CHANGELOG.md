@@ -105,6 +105,12 @@ Fixed
 
 Added
 
+- Telnyx Call Control adapter (`adapters/telnyx/falcon.js`), a Node module
+  with no dependencies for the webhook handler. Verifies the Ed25519
+  signature, screens `call.initiated`, rejects hard blocks before answer
+  in `enforce` (`monitor` by default), hangs up outbound caller ids a
+  customer does not own, and reports the outcome at hangup. Tested with a
+  Node harness against a live Falcon and a stand-in Telnyx API.
 - Every-call mode for the bridge. `FALCON_BRIDGE_CARRY=all`, or Settings,
   Call bridge, Carry: Every call, carries every call that is not a hard
   block, like a PBX. Falcon hears and records each one. A hard block in

@@ -23,8 +23,9 @@ Falcon does not answer. Every adapter here does.
 | OpenSIPS 3.x | `opensips/falcon.cfg`, or `opensips/falcon_async.cfg` for a busy proxy | Real OpenSIPS 3.6 container in CI, both routes |
 | Sansay VSXi, Sippy, PortaSwitch, Telinta, Metaswitch, Ribbon, Oracle SBC, AudioCodes, Cisco CUBE, TelcoBridges, BroadWorks, VOS3000, and any switch that can route to a SIP redirect server | SIP redirect listener, no adapter file | UDP and TCP tests, `sipsend` in CI |
 | Any class 4 or class 5 switch that routes to a carrier and accepts a customer by IP | Call bridge, no adapter file | B2BUA tests with real RTP, `sipsend` against the binary in CI |
+| Telnyx Call Control (Voice API v2) | `telnyx/falcon.js` in your webhook handler | Node harness in CI: signed webhooks, all three enforcement postures, outbound, outcome |
 | 2600Hz Kazoo | HTTP from a Pivot callflow | Not yet |
-| Twilio, Telnyx, Bandwidth, Vonage, Plivo, SignalWire | HTTP from your voice webhook | Not yet |
+| Twilio, Bandwidth, Vonage, Plivo, SignalWire | HTTP from your voice webhook | Not yet |
 
 Platforms with no call hook and no redirect routing cannot use Falcon
 in line. 3CX and Yeastar are in that group.
@@ -355,6 +356,61 @@ variable the profile sets can still be overridden by name. In monitor mode
 the Calls page shows what the lower threshold would have stopped before you
 lower it.
 
+## Telnyx
+
+For a Telnyx Call Control application (Voice API v2 webhooks). Telnyx runs
+in the cloud, so Falcon needs a public HTTPS URL and a token, as with
+ConnexCS. The adapter is a Node module with no dependencies that runs in the
+webhook handler you already have. Telnyx sends no SIP to your host; to
+screen with the full INVITE, route the numbers over a SIP connection to your
+own switch and use its adapter instead.
+
+1. Copy `telnyx/falcon.js` next to your handler. Set `FALCON_URL`,
+   `FALCON_TOKEN`, `TELNYX_API_KEY`, and `TELNYX_PUBLIC_KEY` (Portal > Keys
+   & Credentials > Public Key), or pass them to `create()`.
+2. Read the webhook body as raw text, verify it, acknowledge, then handle:
+
+   ```js
+   const falcon = require('./falcon').create();
+
+   app.post('/telnyx', express.text({ type: '*/*' }), async (req, res) => {
+     let event;
+     try {
+       event = falcon.verify(req.body, req.headers);
+     } catch (e) {
+       return res.sendStatus(400);
+     }
+     res.sendStatus(200);
+     const out = await falcon.handle(event);
+     if (out.rejected) return;
+     // your answer, transfer, or gather logic
+   });
+   ```
+
+   Telnyx parks the call until your first command, so screening after the
+   acknowledgement delays nothing. On `call.initiated` the adapter screens
+   the call; on `call.answered` and `call.hangup` it reports the outcome to
+   `/v1/outcome`. The leg id (`call_leg_id`) is the Call-ID in Falcon.
+3. Leave `FALCON_MODE` at `monitor`. Nothing is rejected. After a week, set
+   it to `enforce`. Only hard blocks reject, with the `reject` command
+   (`CALL_REJECTED`), before the call is answered. Set
+   `FALCON_HARD_BLOCKS_ONLY=false` only after the Traffic view shows the
+   thresholds fit your traffic.
+4. Outbound: pass `customerFor(payload)` to `create()` and return the
+   account id of the customer placing the call, for example from the `tags`
+   you set on `dial`. Falcon hangs up a caller id that customer does not
+   own. Legs with no customer, such as transfer legs, are not screened.
+5. Enable "SHAKEN/STIR" on the application. Falcon cannot verify it from a
+   webhook, but Telnyx's attestation and call screening result are returned
+   in `out.telnyx` for your logs.
+
+A webhook carries no source IP, User-Agent, Identity header, or SDP, so
+every call starts at 30 points (`missing_user_agent`, `missing_identity`,
+`invite_no_sdp`). Lists, the spam feed, the customer caller id check,
+honeypots, and the behaviour rules all apply. With more than one process
+behind the webhook URL, pass a shared `store` with async `get`, `set`, and
+`delete` so the outcome finds the answered time.
+
 ## curl
 
 ```bash
@@ -375,7 +431,8 @@ ASTERISK_E2E=1 FREESWITCH_IMAGE=safarov/freeswitch:latest \
 
 The script starts two Falcons with a token and one deny rule: one with the
 redirect listener and one with the call bridge. It drives both SIP
-listeners, the AGI, and the Lua script, and with Docker a real Asterisk, a
+listeners, the AGI, the Lua script, and the Telnyx webhook adapter, and
+with Docker a real Asterisk, a
 real FreeSWITCH, a real Kamailio (sync and async), and a real OpenSIPS
 (sync and async). Each adapter must reject the denied number and pass the
 clean one, and must send the token. The bridge must answer `603` and
