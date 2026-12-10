@@ -974,7 +974,7 @@ keeps raw SIP.
 6. Put the metrics token on one line in `prometheus/token`. Do not write Bearer.
 7. Edit `prometheus/targets.yml`. Add one block per switch. Set `switch` and `site`.
 8. Run `docker compose up -d` in `monitoring/`.
-9. Open `http://127.0.0.1:3000`. Sign in as `admin`. Open Falcon, then Falcon fleet.
+9. On the host, open `http://127.0.0.1:3000`. From another machine, use an SSH tunnel or VPN. Sign in as `admin`. Open Falcon, then Falcon fleet.
 
 Prometheus reads `targets.yml` every 30 seconds. A new switch appears after
 that read. A change to `prometheus.yml` needs a restart of the Prometheus
@@ -983,6 +983,20 @@ container.
 The Grafana password is stored in the Grafana volume on first start. A
 later edit of `.env` does not replace it. Delete the volume to set a new
 password.
+
+### Upgrading from Grafana 11
+
+Back up the grafana-data volume before upgrading. To roll back, restore
+that backup, then return to the previous Grafana image.
+
+Angular plugins were removed in Grafana 12. Any Angular panel plugin stops
+working.
+
+Grafana 13 moves dashboards into unified storage. You cannot downgrade
+afterwards without a backup.
+
+The annotations table rewrite needs 2 to 3 times that table's size in free
+disk space.
 
 To use a Grafana you already run, add a Prometheus data source and import
 `monitoring/grafana/dashboards/falcon.json`. The data source uid in that

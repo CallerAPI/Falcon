@@ -16,12 +16,13 @@ services:
       - ./prometheus/token:/etc/prometheus/falcon_token:ro
 
   grafana:
-    image: grafana/grafana:11.3.0
+    # Index digest of grafana/grafana:13.1.12. Grafana cannot downgrade a data volume.
+    image: grafana/grafana:13.1.12@sha256:39092a1018366f304cecd4f819e26d5521d083b0b86f783fab6fd0bc3ba8944d
     restart: unless-stopped
     depends_on:
       - prometheus
     ports:
-      - "${GRAFANA_PORT:-3000}:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD}
