@@ -42,6 +42,62 @@ func TestMutationsRefuseFormContentTypesWithBasicAuth(t *testing.T) {
 	}
 }
 
+func TestCrossSiteBodylessPostIsRefused(t *testing.T) {
+	srv, _ := newTestServer(t)
+	srv.Cfg.DashboardUser = "admin"
+	srv.Cfg.DashboardPassword = "pw"
+	h := srv.Handler()
+
+	// Body-less POST with Basic auth and no custom header (cross-site no-cors fetch / empty form).
+	req := httptest.NewRequest(http.MethodPost, "/v1/reload", nil)
+	req.SetBasicAuth("admin", "pw")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("body-less POST with basic auth: got %d, want 415", w.Code)
+	}
+
+	// Cross-origin Origin header is refused even with JSON content type.
+	req = httptest.NewRequest(http.MethodPost, "/v1/reload", bytes.NewBufferString(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://evil.example")
+	req.SetBasicAuth("admin", "pw")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin POST: got %d, want 403", w.Code)
+	}
+
+	// Sec-Fetch-Site: cross-site is refused.
+	req = httptest.NewRequest(http.MethodPost, "/v1/reload", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.SetBasicAuth("admin", "pw")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("sec-fetch-site cross-site POST: got %d, want 403", w.Code)
+	}
+
+	// Same-origin dashboard request carrying X-Falcon-Request still works.
+	req = httptest.NewRequest(http.MethodPost, "/v1/reload", nil)
+	req.Header.Set("X-Falcon-Request", "1")
+	req.SetBasicAuth("admin", "pw")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("dashboard POST with X-Falcon-Request: got %d %s", w.Code, w.Body.String())
+	}
+
+	// API token client body-less POST still works.
+	req = httptest.NewRequest(http.MethodPost, "/v1/reload", nil)
+	req.Header.Set("X-Falcon-Token", "secret")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("token POST: got %d %s", w.Code, w.Body.String())
+	}
+}
+
 // The query token is for EventSource and downloads. It never authorises a
 // mutation, so a token that leaks into a log or a referrer cannot change
 // rules.
