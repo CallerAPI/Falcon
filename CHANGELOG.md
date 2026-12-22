@@ -7,6 +7,12 @@ Security
 - Falcon builds with Go 1.26.10. Its `crypto/x509` rejects certificate
   chains that contain a compromised eMudhra intermediate CA key
   (CVE-2026-111943). A build from source needs Go 1.26.10 or newer.
+- Telemetry redacts every value of a `Diversion` or `History-Info` header,
+  and `Referred-By` in its compact form `b`. Before, when one header held
+  several values, only one forwarding number was replaced, and the number
+  in `b` was sent as it was. A forwarding number in a parameter, such as
+  `target` or `phone-context`, was sent too and is now replaced. Upgrade
+  if your switch sends these headers.
 
 Changed
 

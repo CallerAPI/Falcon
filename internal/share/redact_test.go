@@ -159,10 +159,106 @@ func TestRedactHidesFromWhenItContainsCalledDigits(t *testing.T) {
 func TestRedactNonNumericSubscriber(t *testing.T) {
 	ev := event()
 	ev.To = "alice.ops"
-	ev.RawSIP = "INVITE sip:alice.ops@pbx.example SIP/2.0\r\nTo: <sip:Alice.Ops@pbx.example>\r\nX-Note: for alice.ops\r\n\r\n"
+	ev.RawSIP = "INVITE sip:alice.ops@pbx.example SIP/2.0\r\nTo: <sip:Alice.Ops@pbx.example>;tag=alice.ops-1\r\nX-Note: for alice.ops\r\n\r\n"
 	out := Redact(ev, nil)
 	if strings.Contains(strings.ToLower(out.RawSIP), "alice") {
 		t.Fatalf("subscriber user leaked:\n%s", out.RawSIP)
+	}
+}
+
+// One header can hold several values, and Referred-By has a compact name.
+// The number and the display name of every value go.
+func TestRedactHidesEveryForwardedNumber(t *testing.T) {
+	const a, b = "<sip:4155550999@c.example>", "<sip:4155550777@c.example>"
+	const hidden = "<sip:REDACTED@c.example>"
+	for _, c := range []struct{ in, want string }{
+		{"Diversion: " + a + ";reason=unconditional, " + b + ";reason=no-answer",
+			"Diversion: " + hidden + ";reason=unconditional, " + hidden + ";reason=no-answer"},
+		{"History-Info: " + a + ";index=1, " + b + ";index=1.1",
+			"History-Info: " + hidden + ";index=1, " + hidden + ";index=1.1"},
+		{"Diversion: <tel:4155550999>;reason=unconditional, <tel:4155550777>;reason=no-answer",
+			"Diversion: <tel:REDACTED>;reason=unconditional, <tel:REDACTED>;reason=no-answer"},
+		{"b: " + a, "b: " + hidden},
+		// A comma inside quotes or <> does not split a value.
+		{`Diversion: "Doe, \"JJ, Jane" ` + a + `;reason=away, "Roe, Rick" ` + b,
+			"Diversion: " + hidden + ";reason=away, " + hidden},
+		{"Diversion: <sip:4155550999,1@c.example>;reason=away, Rick Roe " + b,
+			"Diversion: " + hidden + ";reason=away, " + hidden},
+		{`Diversion: "Jane <jane@c.example>" ` + a + ", " + b, "Diversion: " + hidden + ", " + hidden},
+		{"Diversion: <tel:4155550999>, " + b, "Diversion: <tel:REDACTED>, " + hidden},
+		{"History-Info: <sip:c.example>;index=1, " + b, "History-Info: <sip:c.example>;index=1, " + hidden},
+		{"Diversion: 4155550999;reason=away, 4155550777;reason=away",
+			"Diversion: REDACTED;reason=away, REDACTED;reason=away"},
+		// A number with no host, or with no scheme.
+		{"Diversion: <sip:4155550999>;reason=away, " + b, "Diversion: <sip:REDACTED>;reason=away, " + hidden},
+		{"Diversion: <4155550999>;reason=away, " + b, "Diversion: <REDACTED>;reason=away, " + hidden},
+		// Scheme words and commas in a quoted name are part of the name.
+		{`To: "Grand Hotel: Paris, Tel:5551234" ` + a + ";tag=b2", "To: " + hidden + ";tag=b2"},
+		{`Diversion: "Jane Subscriber 4155550999 tel:1, Hotel:5" ` + a + ";reason=unconditional",
+			"Diversion: " + hidden + ";reason=unconditional"},
+		{`Diversion: "Front Desk Tel:5551234" ` + a + `;reason=away, "Roe, Rick" ` + b,
+			"Diversion: " + hidden + ";reason=away, " + hidden},
+		{"Diversion: " + a + `;x="sip:1", sip:4155550777@c.example, "Subscriber, Jane" ` + a,
+			"Diversion: " + hidden + `;x="REDACTED", sip:REDACTED@c.example, ` + hidden},
+		// The quotes do not pair, so only the URIs stay.
+		{`History-Info: " <sip:a@evil.example>;index=1, "4155550999, Jane" ` + a + ";index=1.1",
+			"History-Info: <sip:REDACTED@evil.example>, " + hidden},
+		{`Diversion: <sip:a@evil.example>;x=", "Subscriber, Jane" ` + a + ";reason=unconditional",
+			"Diversion: <sip:REDACTED@evil.example>, " + hidden},
+		{`Diversion: <sip:c.example", "Jane > Doe" ` + a, "Diversion: " + hidden},
+		{`Diversion: "Jane`, "Diversion: REDACTED"},
+		// Two stray quotes do pair, so a quoted parameter can hold a name.
+		{`Diversion: <sip:a@evil.example>;x=", Jane Subscriber ` + a + `;y=", ` + b,
+			`Diversion: <sip:REDACTED@evil.example>;x="REDACTED", ` + hidden},
+		// With no <> the value starts with its scheme or goes whole.
+		{"Diversion: 4155550999SIP:SIP:4155550777.a,<tel:><", "Diversion: REDACTED, <tel:REDACTED>"},
+		{"Diversion: Jane sip:4155550999@c.example;reason=away", "Diversion: REDACTED"},
+		{"Diversion: sip:c.example:5060;reason=away, tel:4155550999;reason=away",
+			"Diversion: sip:c.example:5060;reason=away, tel:REDACTED;reason=away"},
+		// With no user, only a clean host stays.
+		{"Diversion: <sip:alice>;reason=away, sip:[2001:db8::1]:5060", "Diversion: <sip:REDACTED>;reason=away, sip:[2001:db8::1]:5060"},
+		{"History-Info: <sip:c.example?Reason=SIP%3Bcause%3D302&4155550999>;index=1", "History-Info: <sip:REDACTED>;index=1"},
+		{`Diversion: sip:jane.doe;ext=4155550999"@c.example;x="`, "Diversion: sip:REDACTED"},
+		{"Diversion: <sip:4155550999:5060>", "Diversion: <sip:REDACTED>"},
+		// The URI is the first <> outside quotes.
+		{`To: "Jane Subscriber" ` + a + `;tag=b2;x="<foo>";y=1`, "To: " + hidden + `;tag=b2;x="REDACTED";y=1`},
+		{"Diversion: " + a + " <sip:jane@d.example>", "Diversion: " + hidden},
+		{"History-Info: <sip:4155550999@c.example;user=phone?Reason=SIP%3Bcause%3D302&Privacy=history>;index=1",
+			"History-Info: <sip:REDACTED@c.example;user=phone?Reason=REDACTED&Privacy=history>;index=1"},
+		// Only parameters stay after the URI, and after the host inside it.
+		{"Diversion: " + a + ";reason=away Jane Subscriber", "Diversion: " + hidden + ";reason=away"},
+		{"Diversion: sip:4155550999@c.example;reason=away Jane Subscriber", "Diversion: sip:REDACTED@c.example;reason=away"},
+		{"Diversion: <sip:4155550999@c.example Jane Subscriber>;reason=away", "Diversion: " + hidden + ";reason=away"},
+		// The user ends at the last @.
+		{"Diversion: <sip:4155550999@4155550777@c.example>;reason=away", "Diversion: " + hidden + ";reason=away"},
+		// A parameter can hold a number, or escaped text with a name or a URI in it.
+		{"History-Info: <sip:vm@c.example;target=sip%3A4155550999%40c.example;cause=486>;index=1.1.1.1",
+			"History-Info: <sip:REDACTED@c.example;target=REDACTED;cause=486>;index=1.1.1.1"},
+		{"History-Info: <sip:vm@c.example;target=sip%3Ajane.subscriber%40c.example>;x=%22Jane%22",
+			"History-Info: <sip:REDACTED@c.example;target=REDACTED>;x=REDACTED"},
+		{"Diversion: <tel:863-1234;phone-context=+1-914-555>;reason=away, <tel:102;phone-context=c.example;ext=22>",
+			"Diversion: <tel:REDACTED;phone-context=REDACTED>;reason=away, <tel:REDACTED;phone-context=c.example;ext=22>"},
+		{"Diversion: " + a + ";x=4155550777;counter=1, 4155550999;4155550777",
+			"Diversion: " + hidden + ";x=REDACTED;counter=1, REDACTED;REDACTED"},
+		// The called number in a host goes in the pass over the result.
+		{"To: <sip:alice@4155550123.c.example>;tag=b2", "To: <sip:REDACTED@REDACTED.c.example>;tag=b2"},
+	} {
+		ev := event()
+		ev.RawSIP = "INVITE sip:4155550123@c.example SIP/2.0\r\n" + c.in + "\r\n\r\n"
+		if got := strings.Split(Redact(ev, nil).RawSIP, "\r\n")[1]; got != c.want {
+			t.Errorf("\n  in %s\n got %s\nwant %s", c.in, got, c.want)
+		}
+	}
+}
+
+// The caller writes these headers, so a hostile one must not cost much time.
+func TestRedactIsFastOnAHostileHeader(t *testing.T) {
+	ev := event()
+	ev.RawSIP = "0\r\nDiversion: " + strings.Repeat(`\",`, 20000) + "\r\n\r\n"
+	start := time.Now()
+	Redact(ev, nil)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("redaction took %v", d)
 	}
 }
 

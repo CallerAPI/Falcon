@@ -106,7 +106,35 @@ var compact = map[string]string{
 	"c": "content-type",
 	"l": "content-length",
 	"y": "identity",
+	"b": "referred-by",
 }
+
+const (
+	quoted   = `"(?:\\.|[^"\\])*"`
+	brackets = `<([^<>"]*)>`
+	number   = `[+\d()-]{7,}`
+	token    = `[\w.!%*+'~/-]`
+)
+
+// A called-party header is built again from what uriStart and params match.
+// No other text of the header is sent.
+var (
+	quotedText = regexp.MustCompile(`(?s)` + quoted)
+	bracketURI = regexp.MustCompile(brackets)
+	// headerValue matches one value of a comma separated header. A comma
+	// inside quotes or <> does not end the value.
+	headerValue = regexp.MustCompile(`(?s)(?:` + quoted + `|` + brackets + `|[^,"])+`)
+	// nameAddr finds the first <URI> outside quotes, and the text after it.
+	nameAddr = regexp.MustCompile(`(?s)^(?:` + quoted + `|[^"])*?` + brackets + `(.*)`)
+	// uriStart matches sip:user@host, sip:host, tel:number or a bare number.
+	// A number can also stand where the host belongs, as in <sip:4155550123>.
+	uriStart = regexp.MustCompile(`(?is)^\s*(?:(sips?:)(?:([^<>"]*@)|` + number + `[\w.-]*)?` +
+		`((?:[\w.-]+|\[[\da-f:.]+\])(?::\d{1,5}\b)?)?|(tel:)[^;<>?,"\s]*|` + number + `)`)
+	// params matches ;name, ;name=value and the ?name=value of a URI.
+	params = regexp.MustCompile(`(?s)^(?:\s*;\s*` + token + `+(?:=(?:` + quoted + `|` + token + `+))?|[?&]` + token + `+=` + token + `*)*`)
+	// escaped matches a parameter name or value that holds a % escape.
+	escaped = regexp.MustCompile(token + `*%` + token + `*`)
+)
 
 // numberRun matches digits with the punctuation people put between them,
 // so 415-555-0123 and (415) 555 0123 are caught along with 4155550123.
@@ -264,9 +292,10 @@ func (s scrubber) sip(raw string) string {
 		case droppedHeaders[canon]:
 			out = append(out, strings.TrimSpace(name)+": "+Redacted)
 		case calledPartyHeaders[canon]:
-			// A To value can put digits in front of tel:, which the URI
-			// rewrite does not see. The digit pass still has to run.
-			out = append(out, strings.TrimSpace(name)+": "+s.text(redactNameAddr(strings.TrimSpace(value))))
+			// The rewrite keeps the host and the parameters. A host can hold
+			// the called number, and both can hold a called user that is a
+			// name. The pass over the result still has to run.
+			out = append(out, strings.TrimSpace(name)+": "+s.text(redactValues(value)))
 		case canon == "content-length":
 			out = append(out, strings.TrimSpace(name)+": 0")
 		default:
@@ -301,31 +330,65 @@ func redactStartLine(line string) string {
 	return strings.Join(parts, " ")
 }
 
-// redactNameAddr rewrites `"Name" <sip:user@host;p>;tag=x` as
-// `<sip:REDACTED@host;p>;tag=x`, and bare URIs the same way.
-func redactNameAddr(v string) string {
-	if v == "" {
-		return v
+// redactValues rewrites every value of a called-party header, for example
+// `"Name" <sip:user@host;p>;tag=x` as `<sip:REDACTED@host;p>;tag=x`.
+func redactValues(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return ""
 	}
-	lt := strings.IndexByte(v, '<')
-	gt := strings.LastIndexByte(v, '>')
-	if lt >= 0 && gt > lt {
-		return "<" + redactURIUser(v[lt+1:gt]) + ">" + v[gt+1:]
+	var out []string
+	if strings.Contains(quotedText.ReplaceAllString(v, ""), `"`) {
+		// The quotes do not pair, so names and values cannot be told apart.
+		for _, m := range bracketURI.FindAllStringSubmatch(v, -1) {
+			out = append(out, "<"+redactURI(m[1])+">")
+		}
+		if out == nil {
+			return Redacted
+		}
+		return strings.Join(out, ", ")
 	}
-	// Bare URI, possibly with params. A value with no scheme at all is a
-	// bare number or name: hide all of it up to the first parameter.
-	if out := redactURIUser(v); out != v || hasScheme(v) {
-		return out
+	for _, value := range headerValue.FindAllString(v, -1) {
+		if m := nameAddr.FindStringSubmatch(value); m != nil {
+			out = append(out, "<"+redactURI(m[1])+">"+redactParams(m[2]))
+		} else {
+			out = append(out, redactURI(value))
+		}
 	}
-	if i := strings.IndexByte(v, ';'); i >= 0 {
-		return Redacted + v[i:]
-	}
-	return Redacted
+	return strings.Join(out, ", ")
 }
 
-func hasScheme(v string) bool {
-	l := asciiLower(v)
-	return strings.Contains(l, "sip:") || strings.Contains(l, "sips:") || strings.Contains(l, "tel:")
+// redactURI keeps the scheme, the host and the parameters. Text that does not
+// start as a URI or a number is replaced whole.
+func redactURI(uri string) string {
+	m := uriStart.FindStringSubmatch(uri)
+	if m == nil {
+		return Redacted
+	}
+	user, host, rest := m[2], m[3], uri[len(m[0]):]
+	if user != "" {
+		user = Redacted + "@"
+	} else if strings.TrimSpace(params.ReplaceAllString(rest, "")) != "" {
+		// Broken text: the host and the parameters can be part of a user.
+		host, rest = Redacted, ""
+	} else if !strings.ContainsAny(host, ".:") {
+		// sip:alice is more likely a user than a host.
+		host = Redacted
+	}
+	return m[1] + m[4] + user + host + redactParams(rest)
+}
+
+// redactParams keeps the parameters at the start of s. A quoted or escaped
+// value is free text and can hold a name or a URI, as the target parameter
+// of RFC 4458 does. A plain value can hold a number, as phone-context does.
+func redactParams(s string) string {
+	s = quotedText.ReplaceAllString(params.FindString(s), `"`+Redacted+`"`)
+	s = escaped.ReplaceAllString(s, Redacted)
+	return numberRun.ReplaceAllStringFunc(s, func(run string) string {
+		if len(digits(run)) < 7 {
+			return run
+		}
+		return Redacted
+	})
 }
 
 // asciiLower lowercases ASCII only, so byte offsets stay valid in the

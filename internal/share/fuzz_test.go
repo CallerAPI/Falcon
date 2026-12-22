@@ -2,6 +2,7 @@ package share
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -10,8 +11,13 @@ import (
 	"github.com/callerapi/falcon/internal/store"
 )
 
-// FuzzRedact holds the one invariant that matters: whatever the SIP looks
-// like, the called number's digits never appear in the shared payload.
+// forwardedNumber matches a number left as a URI user in a header that names
+// a subscriber. It keeps its own header list, so it does not trust redact.go.
+var forwardedNumber = regexp.MustCompile(`(?im)^[ \t]*(?:to|t|p-called-party-id|diversion|history-info|referred-by|b)[ \t]*:.*(?:sips?:\+?\d{7,}@|tel:\+?\d{7,})`)
+
+// FuzzRedact holds the invariants that matter: whatever the SIP looks like,
+// the called number's digits never appear in the shared payload, and no
+// forwarding header keeps a number in a URI.
 func FuzzRedact(f *testing.F) {
 	f.Add(invite, "+14155550123", "+13125550188")
 	f.Add("INVITE sip:4155550123@x SIP/2.0\r\nTo: 4155550123\r\nX: 14155550123;tel:+1-415-555-0123\r\n\r\n", "4155550123", "+13125550188")
@@ -21,6 +27,18 @@ func FuzzRedact(f *testing.F) {
 	f.Add("000\r\n\r\n", "0000000", "1111000000000000000000")
 	// CI found this: compact To keeps a longer digit run in front of tel:.
 	f.Add("0\r\nT: 4155550123tel:+14155550123\r\n\r\n", "4155550", "0")
+	// Forwarded numbers: several values in one header, and compact Referred-By.
+	f.Add("0\r\nDiversion: <sip:4155550999@x>;reason=away, <sip:4155550777@x>\r\n\r\n", "", "")
+	f.Add("0\r\nHistory-Info: <sip:4155550999@x>;index=1, <sip:4155550777@x>;index=1.1\r\n\r\n", "", "")
+	f.Add("0\r\nDiversion: <tel:4155550999>, <tel:4155550777>\r\n\r\n", "", "")
+	f.Add("0\r\nb: <sip:4155550999@x>\r\n\r\n", "", "")
+	// A stray quote hides the comma between the values.
+	f.Add("0\r\nDiversion: 5\" <sip:4155550999@x>, 6\" <sip:4155550777@x>\r\n\r\n", "", "")
+	// Scheme words, stray quotes and <> around a name.
+	f.Add("Grand Hotel: Paris, Tel:5551234", "", "")
+	f.Add(`<sip:a@x>;x="sip:1", sip:b@x`, "", "")
+	f.Add(`" <sip:a@x>;index=1`, "", "")
+	f.Add(`<sip:a@x>;x="`, "", "")
 	f.Fuzz(func(t *testing.T, raw, to, from string) {
 		ev := store.Event{
 			ReceivedAt: time.Now(), Action: score.ActionReject, From: from, To: to,
@@ -43,6 +61,23 @@ func FuzzRedact(f *testing.F) {
 		}
 		if out.To != Redacted {
 			t.Fatalf("to = %q", out.To)
+		}
+		_, headers, _ := strings.Cut(out.RawSIP, "\r\n")
+		if leak := forwardedNumber.FindString(headers); leak != "" {
+			t.Fatalf("forwarded number leaked: %q", leak)
+		}
+		// The caller writes the first value and proxies add two more. The last
+		// name holds the caller's text too, but with no quote or backslash.
+		const name, num = "Subscriber", "4155550777"
+		if strings.Contains(raw, name) || strings.Contains(raw, num) {
+			return
+		}
+		inName := strings.NewReplacer(`"`, "", `\`, "").Replace(raw)
+		// The number also stands in an escaped parameter and in a plain one.
+		uri := `" <sip:` + num + `@x;target=sip%3A` + num + `%40x>;reason=away;x=` + num
+		got := redactValues(raw + `, "` + name + `, Jane` + uri + `, "` + name + " " + inName + uri)
+		if strings.Contains(got, name) || strings.Contains(got, num) {
+			t.Fatalf("name or number leaked: %q", got)
 		}
 	})
 }
