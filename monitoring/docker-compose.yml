@@ -16,8 +16,8 @@ services:
       - ./prometheus/token:/etc/prometheus/falcon_token:ro
 
   grafana:
-    # Index digest of grafana/grafana:13.1.12. Grafana cannot downgrade a data volume.
-    image: grafana/grafana:13.1.12@sha256:39092a1018366f304cecd4f819e26d5521d083b0b86f783fab6fd0bc3ba8944d
+    # Index digest of grafana/grafana:13.1.13. Grafana cannot downgrade a data volume.
+    image: grafana/grafana:13.1.13@sha256:b70c572c5b5b7459672882971ad23481f4c35b4992332be77d1558858ef12645
     restart: unless-stopped
     depends_on:
       - prometheus
