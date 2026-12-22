@@ -142,8 +142,10 @@ func (s *Server) handleEventsCSV(w http.ResponseWriter, r *http.Request) {
 				codes = append(codes, rs.Code)
 			}
 			_ = cw.Write([]string{
-				ev.ReceivedAt.UTC().Format(time.RFC3339), string(ev.Action), strconv.Itoa(ev.RiskScore), ev.From, ev.To,
-				ev.SourceIP, ev.Provider, ev.Attest, ev.Verstat, ev.SignerSPC, ev.SignerName, ev.UserAgent, ev.CallID, ev.Switch,
+				ev.ReceivedAt.UTC().Format(time.RFC3339), string(ev.Action), strconv.Itoa(ev.RiskScore),
+				csvFormulaSafe(ev.From), csvFormulaSafe(ev.To), csvFormulaSafe(ev.SourceIP), csvFormulaSafe(ev.Provider),
+				csvFormulaSafe(ev.Attest), csvFormulaSafe(ev.Verstat), csvFormulaSafe(ev.SignerSPC), csvFormulaSafe(ev.SignerName),
+				csvFormulaSafe(ev.UserAgent), csvFormulaSafe(ev.CallID), csvFormulaSafe(ev.Switch),
 				strconv.FormatFloat(float64(ev.LatencyUS)/1000, 'f', 2, 64), strings.Join(codes, "|"),
 			})
 			written++
@@ -154,6 +156,21 @@ func (s *Server) handleEventsCSV(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cw.Flush()
+}
+
+// csvFormulaSafe puts an apostrophe before a cell that a spreadsheet would
+// run as a formula. The caller controls the SIP headers in these cells. A +
+// followed only by digits is a phone number and stays as it is. A folded
+// header can put spaces before the first character.
+func csvFormulaSafe(s string) string {
+	t := strings.TrimLeft(s, " ")
+	if t == "" || !strings.ContainsRune("=+-@\x09\x0a\x0d", rune(t[0])) {
+		return s
+	}
+	if s[0] == '+' && strings.Trim(s[1:], "0123456789") == "" {
+		return s
+	}
+	return "'" + s
 }
 
 func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request) {

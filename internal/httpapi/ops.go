@@ -201,8 +201,10 @@ func (s *Server) handleTraceback(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = cw.Write([]string{
 				strconv.FormatInt(ev.ID, 10), ev.ReceivedAt.UTC().Format(time.RFC3339Nano), string(ev.Action), strconv.Itoa(ev.RiskScore),
-				ev.From, ev.To, ev.SourceIP, ev.Provider, ev.Attest, ev.Verstat, ev.SignerSPC, ev.SignerName, ev.Fingerprint,
-				ev.UserAgent, ev.CallID, ev.Switch, strings.Join(codes, "|"), x5u,
+				csvFormulaSafe(ev.From), csvFormulaSafe(ev.To), csvFormulaSafe(ev.SourceIP), csvFormulaSafe(ev.Provider),
+				csvFormulaSafe(ev.Attest), csvFormulaSafe(ev.Verstat), csvFormulaSafe(ev.SignerSPC), csvFormulaSafe(ev.SignerName),
+				csvFormulaSafe(ev.Fingerprint), csvFormulaSafe(ev.UserAgent), csvFormulaSafe(ev.CallID), csvFormulaSafe(ev.Switch),
+				strings.Join(codes, "|"), csvFormulaSafe(x5u),
 			})
 			if ev.RawSIP != "" {
 				fw, _ := zw.Create(fmt.Sprintf("sip/%d.sip", ev.ID))
@@ -303,6 +305,8 @@ Columns in events.csv
   switch            Label the adapter attached.
   reasons           Reason codes, pipe separated.
   x5u               Certificate URL from the PASSporT.
+  A text cell that a spreadsheet would run as a formula starts with an
+  apostrophe. events.json has the value as sent.
 
 Handling
   These files name subscribers. Send them only to the party that asked,

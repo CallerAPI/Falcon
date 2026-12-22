@@ -26,6 +26,10 @@ Changed
 - The IP intel add-on is now titled Telecom IP abuse list in Settings,
   Add-ons and GET /v1/modules. Match on its id, ip_intel, which does not
   change. Reason codes, settings keys and CSV columns do not change.
+- In `/v1/events.csv` and in `events.csv` of the traceback zip, a text cell
+  that a spreadsheet would run as a formula now starts with an apostrophe.
+  A script that reads these files must allow for it. `events.json` does not
+  change.
 
 Fixed
 
