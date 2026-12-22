@@ -367,9 +367,9 @@ including the Identity header, so Falcon verifies STIR/SHAKEN itself.
 
 ### Call Control
 
-Telnyx runs in the cloud, so Falcon needs a public HTTPS URL and a token, as
-with ConnexCS. The adapter is a Node module with no dependencies that runs
-in the webhook handler you already have.
+The adapter is a Node module with no dependencies that runs in the webhook
+handler you already have. Telnyx calls your handler, and only your handler
+calls Falcon. Keep Falcon on the same host or a private network.
 
 1. Copy `telnyx/falcon.js` next to your handler. Set `FALCON_URL`,
    `FALCON_TOKEN`, `TELNYX_API_KEY`, and `TELNYX_PUBLIC_KEY` (Portal > Keys
@@ -388,7 +388,7 @@ in the webhook handler you already have.
      }
      res.sendStatus(200);
      const out = await falcon.handle(event);
-     if (out.rejected) return;
+     if (out.rejected || out.duplicate) return;
      // your answer, transfer, or gather logic
    });
    ```
@@ -397,25 +397,59 @@ in the webhook handler you already have.
    acknowledgement delays nothing. On `call.initiated` the adapter screens
    the call; on `call.answered` and `call.hangup` it reports the outcome to
    `/v1/outcome`. The leg id (`call_leg_id`) is the Call-ID in Falcon.
-3. Leave `FALCON_MODE` at `monitor`. Nothing is rejected. After a week, set
-   it to `enforce`. Only hard blocks reject, with the `reject` command
-   (`CALL_REJECTED`), before the call is answered. Set
-   `FALCON_HARD_BLOCKS_ONLY=false` only after the Traffic view shows the
-   thresholds fit your traffic.
-4. Outbound: pass `customerFor(payload)` to `create()` and return the
-   account id of the customer placing the call, for example from the `tags`
-   you set on `dial`. Falcon hangs up a caller id that customer does not
-   own. Legs with no customer, such as transfer legs, are not screened.
-5. Enable "SHAKEN/STIR" on the application. Falcon cannot verify it from a
+3. Run Falcon with `FALCON_PROFILE=carrier`. A webhook does not carry the
+   caller's address, see below.
+4. Leave `FALCON_TELNYX_MODE` at `monitor`. The adapter rejects nothing.
+   After a week, set it to `enforce`. Only hard blocks reject, with the
+   `reject` command (`CALL_REJECTED`), before the call is answered.
+   `FALCON_HARD_BLOCKS_ONLY=false` also rejects on the score. The carrier
+   profile only flags on a score, so this needs lower thresholds. Set them
+   after the Calls page shows they fit your traffic.
+
+   `FALCON_TELNYX_MODE` belongs to the adapter. Falcon's own `FALCON_MODE`
+   is separate and defaults to `enforce`. In monitor mode Falcon answers
+   allow, so a call is rejected only when both are `enforce`.
+5. Outbound: set `client_state` on Dial to name the customer placing the
+   call, and pass `customerFor` to `create()` to read it. It gets the
+   payload and the decoded `client_state`:
+
+   ```js
+   // Dial with client_state: Buffer.from('{"customer":"acme"}').toString('base64')
+   const falcon = require('./falcon').create({
+     customerFor: (payload, state) => (state ? JSON.parse(state).customer : ''),
+   });
+   ```
+
+   The adapter hangs up a caller id that customer does not own. A leg with
+   no customer is not screened. On Transfer, set `target_leg_client_state`
+   if the new leg should be screened.
+6. Enable "SHAKEN/STIR" on the application. Falcon cannot verify it from a
    webhook, but Telnyx's attestation and call screening result are returned
    in `out.telnyx` for your logs.
 
-A webhook carries no source IP, User-Agent, Identity header, or SDP, so
-every call starts at 30 points (`missing_user_agent`, `missing_identity`,
-`invite_no_sdp`). Lists, the spam feed, the customer caller id check,
-honeypots, and the behaviour rules all apply. With more than one process
-behind the webhook URL, pass a shared `store` with async `get`, `set`, and
-`delete` so the outcome finds the answered time.
+A webhook carries no User-Agent, Identity header, or SDP, so every call
+starts at 25 points (`missing_user_agent`, `missing_identity`). Lists, the
+spam feed, the customer caller id check, honeypots, and the behaviour rules
+all apply.
+
+A webhook carries no source IP either. Falcon then uses the address of your
+webhook server as the source of every call, which has three effects:
+
+- All calls share one velocity count. On the default profile that adds
+  `source_invite_flood` and `source_dest_scan` to normal traffic. The
+  carrier profile turns those rules off.
+- IP intel looks up your server, not the caller. If your table has a
+  `block` row for that address, every call is a hard block.
+- An allow or deny rule for that address applies to every call. Do not add
+  one.
+
+Telnyx can deliver a webhook more than once or out of order. The adapter
+screens a leg once. A repeat returns `out.duplicate`, with `out.rejected`
+from the first delivery, so your handler can stop. An answer or a hangup
+that arrives early still counts in the outcome. With more than one process
+behind the webhook URL, pass a shared `store` with async `get(key)` and
+`set(key, value, ttlSeconds)`. Two processes that get the same webhook at
+the same moment can still both screen it.
 
 ### SIP connection
 

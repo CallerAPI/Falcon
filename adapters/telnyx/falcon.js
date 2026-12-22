@@ -9,7 +9,7 @@
 //   const event = falcon.verify(rawBody, req.headers); // throws on a bad signature
 //   res.sendStatus(200);                               // ack first, as Telnyx asks
 //   const out = await falcon.handle(event);
-//   if (out.rejected) return;                          // Falcon already rejected it
+//   if (out.rejected || out.duplicate) return;         // rejected, or a repeat you already acted on
 //   // ... your own answer / transfer / TeXML logic ...
 //
 // Telnyx parks every call until your first command, so screening after the
@@ -17,15 +17,20 @@
 // Telnyx command, leaves the call to your code: the adapter fails open.
 //
 // Settings come from the options object or the environment:
-//   FALCON_URL            https://falcon.example.com/v1/screen (public HTTPS)
+//   FALCON_URL            http://127.0.0.1:8090/v1/screen, or a private address.
+//                         Only this handler calls Falcon. Telnyx never does.
 //   FALCON_TOKEN          the same token Falcon runs with
-//   FALCON_MODE           monitor (default) or enforce
+//   FALCON_TELNYX_MODE    monitor (default) or enforce. This is the adapter's
+//                         own switch, not Falcon's FALCON_MODE. A call is
+//                         rejected only when both say enforce.
 //   FALCON_HARD_BLOCKS_ONLY  false to reject on the score as well
 //   TELNYX_API_KEY        to send reject and hangup
 //   TELNYX_PUBLIC_KEY     Portal > Keys & Credentials > Public Key
 //
 // A webhook carries no source IP, User-Agent, Identity header, or SDP, so
-// every screen starts at 30 points and Falcon cannot verify STIR/SHAKEN.
+// every screen starts at 25 points and Falcon cannot verify STIR/SHAKEN.
+// Falcon takes the address of this server as the source of every call, so
+// run it with FALCON_PROFILE=carrier. See adapters/README.md.
 // Turn on "Enable SHAKEN/STIR" on the application and the attestation
 // Telnyx saw is returned in out.telnyx for your logs.
 
@@ -40,14 +45,17 @@ const TOLERANCE_S = 300;
 const SCREEN_TIMEOUT_MS = 1500;
 const COMMAND_TIMEOUT_MS = 3000;
 
+const LIVE_TTL_S = 12 * 3600;
+const ENDED_TTL_S = 600;
+
 function create(opts = {}) {
   const env = process.env;
   const cfg = {
     falconUrl: opts.falconUrl || env.FALCON_URL || 'http://127.0.0.1:8090/v1/screen',
     falconToken: opts.falconToken !== undefined ? opts.falconToken : env.FALCON_TOKEN || '',
-    // monitor: never touch a call; the Traffic view shows what enforce
+    // monitor: never touch a call; the Calls page shows what enforce
     // would have done. enforce: reject calls Falcon rejects.
-    mode: opts.mode || env.FALCON_MODE || 'monitor',
+    mode: opts.mode || env.FALCON_TELNYX_MODE || 'monitor',
     // In enforce mode, reject only on a hard block: a deny rule, the spam
     // feed, an IP intel block row, a caller id the customer does not own,
     // or a spoofed Business Caller ID. A score alone never drops a call.
@@ -56,15 +64,19 @@ function create(opts = {}) {
     apiBase: opts.telnyxApiBase || env.TELNYX_API_BASE || 'https://api.telnyx.com/v2',
     publicKey: opts.telnyxPublicKey || env.TELNYX_PUBLIC_KEY || '',
     // Outbound legs are screened only when this returns your account id for
-    // the customer placing the call, from its tags or client_state. Falcon
-    // then rejects a caller id the customer does not own. Transfer legs
-    // return nothing and are left alone.
+    // the customer placing the call. It gets the payload and the decoded
+    // client_state, which is whatever you set on Dial. Falcon then rejects
+    // a caller id the customer does not own. Return nothing to leave a leg
+    // alone, such as a transfer leg.
     customerFor: opts.customerFor || (() => ''),
   };
-  // Screened legs, until hangup. Pass a shared store with async get, set,
-  // and delete when more than one process takes the webhooks.
+  // What has arrived for each leg. Pass a shared store with async get(key)
+  // and set(key, value, ttlSeconds) when more than one process takes the
+  // webhooks.
   const store = opts.store || memoryStore();
   const base = cfg.falconUrl.replace(/\/v1\/screen$/, '');
+  // The last event in progress for each leg.
+  const tails = new Map();
   let key = null;
 
   // verify checks the Ed25519 signature over "timestamp|body" and returns
@@ -95,33 +107,66 @@ function create(opts = {}) {
   // handle acts on one verified event. On call.initiated it screens the
   // call and, when the mode says so, rejects it. It reports the outcome to
   // Falcon at hangup. It never throws.
+  //
+  // Telnyx can deliver a webhook twice, or out of order. A repeat comes
+  // back with out.duplicate set and the first delivery's out.rejected.
   async function handle(event) {
     const data = (event && event.data) || {};
     const p = data.payload || {};
-    const out = { event: data.event_type || '', screened: false, rejected: false, result: null, telnyx: null };
+    const out = { event: data.event_type || '', screened: false, rejected: false, duplicate: false, result: null, telnyx: null };
+    const step = { 'call.initiated': initiated, 'call.answered': answered, 'call.hangup': hangup }[data.event_type];
+    if (!step || !p.call_leg_id) {
+      return out;
+    }
     try {
-      if (data.event_type === 'call.initiated') {
-        await initiated(p, out);
-      } else if (data.event_type === 'call.answered') {
-        const rec = await store.get(p.call_leg_id);
-        if (rec) {
-          rec.answeredAt = Date.parse(data.occurred_at) || Date.now();
-          await store.set(p.call_leg_id, rec);
-        }
-      } else if (data.event_type === 'call.hangup') {
-        await hangup(p, Date.parse(data.occurred_at) || Date.now());
-      }
+      await inOrder(p.call_leg_id, async () => {
+        const rec = (await store.get(p.call_leg_id)) || {};
+        await step(p, rec, out, Date.parse(data.occurred_at) || Date.now());
+      });
     } catch (e) {
       // Fail open.
     }
     return out;
   }
 
-  async function initiated(p, out) {
+  // inOrder runs the events of one leg one at a time, so a repeat that
+  // arrives during the screen waits for its result.
+  async function inOrder(leg, fn) {
+    const run = (tails.get(leg) || Promise.resolve()).then(fn);
+    const tail = run.catch(() => {});
+    tails.set(leg, tail);
+    try {
+      await run;
+    } finally {
+      if (tails.get(leg) === tail) {
+        tails.delete(leg);
+      }
+    }
+  }
+
+  // save keeps a live leg for 12 hours, in case its hangup never arrives,
+  // and an ended one long enough to recognize a late repeat.
+  function save(p, rec) {
+    return store.set(p.call_leg_id, rec, rec.hangup ? ENDED_TTL_S : LIVE_TTL_S);
+  }
+
+  async function initiated(p, rec, out) {
+    if (rec.initiated) {
+      out.duplicate = true;
+      out.screened = Boolean(rec.screened);
+      out.rejected = Boolean(rec.rejected);
+      return;
+    }
+    // Marked before the screen, so another process sees it too.
+    rec.initiated = true;
+    await save(p, rec);
+    if (rec.hangup) {
+      return; // The hangup came first. The call is over.
+    }
     let direction = 'inbound';
     let customer = '';
     if (p.direction === 'outgoing') {
-      customer = String(cfg.customerFor(p) || '');
+      customer = String(cfg.customerFor(p, clientState(p)) || '');
       if (!customer) {
         return;
       }
@@ -137,8 +182,9 @@ function create(opts = {}) {
       return;
     }
     out.screened = true;
-    await store.set(p.call_leg_id, { at: Date.now() });
     out.result = result;
+    rec.screened = true;
+    await save(p, rec);
     if (!shouldReject(result)) {
       return;
     }
@@ -150,20 +196,43 @@ function create(opts = {}) {
       body.cause = 'CALL_REJECTED';
     }
     out.rejected = await command(p.call_control_id, action, body);
+    if (out.rejected) {
+      rec.rejected = true;
+      await save(p, rec);
+    }
   }
 
-  async function hangup(p, at) {
-    const rec = await store.get(p.call_leg_id);
-    if (!rec) {
+  async function answered(p, rec, out, at) {
+    if (rec.answeredAt) {
+      out.duplicate = true;
       return;
     }
-    await store.delete(p.call_leg_id);
-    const answered = Boolean(rec.answeredAt);
+    rec.answeredAt = at;
+    await save(p, rec);
+    if (rec.hangup) {
+      await outcome(p, rec); // The hangup came first. Correct what it reported.
+    }
+  }
+
+  async function hangup(p, rec, out, at) {
+    if (rec.hangup) {
+      out.duplicate = true;
+      return;
+    }
+    rec.hangup = { at: at, cause: String(p.hangup_cause || p.sip_hangup_cause || '') };
+    await save(p, rec);
+    await outcome(p, rec);
+  }
+
+  async function outcome(p, rec) {
+    if (!rec.screened) {
+      return;
+    }
     await post(base + '/v1/outcome', {
       call_id: p.call_leg_id,
-      answered: answered,
-      duration_s: answered ? Math.max(0, Math.round((at - rec.answeredAt) / 1000)) : 0,
-      hangup_cause: String(p.hangup_cause || p.sip_hangup_cause || ''),
+      answered: Boolean(rec.answeredAt),
+      duration_s: rec.answeredAt ? Math.max(0, Math.round((rec.hangup.at - rec.answeredAt) / 1000)) : 0,
+      hangup_cause: rec.hangup.cause,
     }, 2000);
   }
 
@@ -225,6 +294,11 @@ function payloadFor(p, direction, customer) {
   };
 }
 
+// clientState decodes the Base64 client_state you set on a command.
+function clientState(p) {
+  return Buffer.from(String(p.client_state || ''), 'base64').toString('utf8');
+}
+
 // uri keeps a SIP URI as it is and puts a bare number inside one. Falcon
 // reads numbers only from sip:, sips:, or tel: URIs.
 function uri(v) {
@@ -259,25 +333,24 @@ async function request(url, headers, body, timeout) {
   }
 }
 
-// memoryStore forgets legs after 12 hours, in case a hangup never arrives.
+// memoryStore drops expired legs at most once a minute.
 function memoryStore() {
   const m = new Map();
-  const ttl = 12 * 3600 * 1000;
+  let swept = Date.now();
   return {
     async get(k) {
-      const v = m.get(k);
-      return v && Date.now() - v.at < ttl ? v : null;
+      const e = m.get(k);
+      return e && e.expires > Date.now() ? e.value : null;
     },
-    async set(k, v) {
-      if (m.size > 10000) {
-        for (const [key, val] of m) {
-          if (Date.now() - val.at >= ttl) m.delete(key);
+    async set(k, value, ttlSeconds) {
+      const now = Date.now();
+      if (now - swept > 60000) {
+        swept = now;
+        for (const [key, e] of m) {
+          if (e.expires <= now) m.delete(key);
         }
       }
-      m.set(k, v);
-    },
-    async delete(k) {
-      m.delete(k);
+      m.set(k, { value, expires: now + ttlSeconds * 1000 });
     },
   };
 }

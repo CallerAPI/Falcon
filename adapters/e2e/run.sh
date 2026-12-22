@@ -2,7 +2,7 @@
 # Adapter end-to-end tests. Starts a Falcon with a token, one deny rule,
 # and the SIP redirect listener, plus a second Falcon in bridge mode, then
 # drives each adapter against them. Host parts need python3, curl, lua5.4,
-# and Go. The Kamailio and OpenSIPS parts need Docker and run only when
+# node, and Go. The Kamailio and OpenSIPS parts need Docker and run only when
 # KAMAILIO_IMAGE or OPENSIPS_IMAGE is set.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
