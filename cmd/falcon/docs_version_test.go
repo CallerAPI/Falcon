@@ -10,9 +10,10 @@ import (
 )
 
 // A release number such as 0.9.23 or v0.9.23, also at the end of a
-// sentence. The guards on both sides keep the dotted quads of IP addresses
-// out of the match.
-var releaseNumber = regexp.MustCompile(`(?:^|[^0-9.])(v?0\.[0-9]+\.[0-9]+)(?:\.?[^0-9.]|\.?$)`)
+// sentence. It matches the 0.9 line only, because a doc may name a Go module
+// such as v0.44.0. Change it when Falcon moves to a new minor. The guards on
+// both sides keep the dotted quads of IP addresses out of the match.
+var releaseNumber = regexp.MustCompile(`(?:^|[^0-9.])(v?0\.9\.[0-9]+)(?:\.?[^0-9.]|\.?$)`)
 
 // Every push to main cuts a release, so a release number written into a doc
 // or a build message is out of date the next day. CHANGELOG.md is history

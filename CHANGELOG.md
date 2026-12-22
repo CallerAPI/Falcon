@@ -2,7 +2,70 @@
 
 ## Unreleased
 
+Security
+
+- Falcon builds with Go 1.26.10. Its `crypto/x509` rejects certificate
+  chains that contain a compromised eMudhra intermediate CA key
+  (CVE-2026-111943). A build from source needs Go 1.26.10 or newer.
+
+Changed
+
+- On a listen address other than loopback, Falcon refuses to start when
+  `FALCON_TOKEN` is shorter than 32 characters or is an example value.
+  `.env.example` ships with an empty token, and the Docker examples
+  publish port 8090 on `127.0.0.1` only.
+- Upgrade note: an install built from the earlier example should set a new
+  token (`openssl rand -hex 32`), update the switch adapter and any
+  dashboard bookmark to match, and publish port 8090 as
+  `127.0.0.1:8090:8090` or on a private address only.
+- If Falcon will not start after upgrading, check the log: on a
+  non-loopback listen it now refuses tokens under 32 characters or example
+  values. Set a new `FALCON_TOKEN` (`openssl rand -hex 32`) and update the
+  same token in your switch adapter config. While Falcon is down the
+  adapters fail open, so calls go through unscreened.
+- The IP intel add-on is now titled Telecom IP abuse list in Settings,
+  Add-ons and GET /v1/modules. Match on its id, ip_intel, which does not
+  change. Reason codes, settings keys and CSV columns do not change.
+
 Fixed
+
+- Falcon now builds with Go 1.26.10. It refuses certificate chains
+  through the compromised eMudhra intermediate CAs (disclosed
+  2026-10-20). Falcon 0.9.48 and earlier use Go 1.23 and do not refuse
+  them. This affects every HTTPS call, which includes the calls to the
+  CallerAPI API.
+- Upgrade note: replace every Falcon binary and image with this release.
+  To build from source, use Go 1.26.10 or a later 1.26 release, or Go
+  1.27.3 or later.
+- A fleet hub or member refuses to start when `FALCON_FLEET_TOKEN` is
+  shorter than 32 characters or is an example value. This applies on any
+  listen address. Upgrade note: a fleet that uses the README example value
+  must rotate it. Generate one value with `openssl rand -hex 32` on the
+  hub and set the same value on every member. A hub or member with a weak
+  fleet token will not start until then.
+- Asterisk adapter: safer example contexts. Allowed calls continue to an
+  inbound context (`falcon-allowed-inbound`, or `from-pstn` in the new
+  `extensions_freepbx.conf`). Call outcomes are reported by a hangup
+  handler, so they also arrive after the call moves to another context.
+  The ARI app needs `FALCON_ARI_CONTEXT` and does not start without it.
+  If you copied the earlier example, follow "Upgrade from an earlier
+  example" in `adapters/README.md`.
+
+- The bridge logs less from the SIP library. A line keeps only the
+  transport, the local address, the network, the method, the duration,
+  and an error category. It holds no numbers, SIP headers, or error text.
+  A message that does not parse, a request or response that cannot be
+  handled, and a failed error reply each write one fixed line at most
+  every 10 seconds per transport. The next line gives the count it
+  suppressed.
+- A SIP response that matches no call is counted and not logged.
+- `/metrics` has three new counters: `falcon_sip_datagrams_dropped_total`
+  (datagrams that the input check drops before parsing),
+  `falcon_sip_parse_failures_total` (messages that do not parse, also the
+  ones not logged), and `falcon_sip_unhandled_responses_total`.
+- Note on the SIP library update in 0.9.45: the library now closes a TCP
+  connection on any framing error. When a switch sends many calls on one
+  TCP connection, such an error can drop the calls in flight on it.
 
 - Restart cleanup waits for the SIP socket. In 0.9.43 it sent its BYEs
   before sipgo served the socket, so sipgo tried to bind port 5060 again

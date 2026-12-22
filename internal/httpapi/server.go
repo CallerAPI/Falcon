@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -261,11 +262,41 @@ func crossSiteSafe(r *http.Request) bool {
 	return r.Header.Get("X-Falcon-Token") != "" || strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || r.Header.Get("X-Falcon-Request") != ""
 }
 
+// crossOrigin reports whether browser fetch headers mark the request as
+// coming from another origin.
+func crossOrigin(r *http.Request) bool {
+	if site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site == "cross-site" {
+		return true
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return true
+	}
+	return !strings.EqualFold(u.Host, r.Host)
+}
+
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.authenticated(r) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
+		}
+		if isMutation(r) {
+			if crossOrigin(r) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-site request blocked"})
+				return
+			}
+			// A browser can send a body-less POST across origins without a CORS
+			// preflight and attach Basic credentials automatically. Require a
+			// non-simple content type or a header a cross-site form cannot set.
+			if r.Method == http.MethodPost && strings.TrimSpace(r.Header.Get("Content-Type")) == "" && r.ContentLength == 0 && !crossSiteSafe(r) {
+				writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "send application/json or X-Falcon-Request"})
+				return
+			}
 		}
 		if isMutation(r) && formCapable(r) {
 			if !uploadPath(r) {

@@ -54,8 +54,11 @@ a referrer cannot change rules.
 placed in the page. The Content Security Policy allows scripts from the host
 only and forbids framing. No third-party script, font, or image is loaded.
 
-**Running open by accident.** An empty `FALCON_TOKEN` on a listen address
-other than loopback stops startup unless `FALCON_ALLOW_OPEN=true`. The SIP
+**Running open by accident.** On a listen address other than loopback,
+startup stops when `FALCON_TOKEN` is shorter than 32 characters or is an
+example value. An empty token passes there only with
+`FALCON_ALLOW_OPEN=true`. The Docker examples publish port 8090 on
+`127.0.0.1` only. The SIP
 listener has no token: a `FALCON_SIP_LISTEN` off loopback with an empty
 `FALCON_SIP_PEERS` stops startup, and a request from a peer outside the
 list gets no reply at all, so Falcon cannot be used as a reflector.
@@ -147,10 +150,13 @@ Logs name no phone numbers.
    network.
 3. Leave `FALCON_SHAKEN_ALLOW_HTTP` off. It is lab mode and it logs when on.
 4. Decide retention with your DPO. Shorten raw SIP first.
-5. Decide on telemetry with your DPO. It is on by default and the called
-   party never leaves the host. `FALCON_SHARE=false` turns it off. Turn it
-   off on any switch that screens outbound calls, because there the calling
-   number is your subscriber.
+5. Decide on telemetry with your DPO. It is on by default, and
+   `FALCON_SHARE=false` turns it off. Telemetry sends a keyed hash in place
+   of the called number, and the key never leaves the host. With a CallerAPI
+   key, Business Caller ID sends the calling and called numbers of each
+   screened INVITE. `FALCON_BCID=false` turns it off. Turn telemetry off on
+   any switch that screens outbound calls, because there the calling number
+   is your subscriber.
 6. Run as a non-root user. The container image is distroless and runs as
    `nonroot`.
 7. Pin a version. Read the changelog before upgrading.

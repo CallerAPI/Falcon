@@ -14,7 +14,6 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -54,11 +53,8 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("falcon: %v", err)
 	}
-	if cfg.FleetHub && strings.TrimSpace(cfg.FleetToken) == "" {
-		log.Fatalf("falcon: FALCON_FLEET_HUB requires FALCON_FLEET_TOKEN")
-	}
-	if cfg.FleetURL != "" && strings.TrimSpace(cfg.FleetToken) == "" {
-		log.Fatalf("falcon: FALCON_FLEET_URL requires FALCON_FLEET_TOKEN")
+	if err := cfg.CheckFleetToken(); err != nil {
+		log.Fatalf("falcon: fleet: %v", err)
 	}
 	if cfg.FleetHub && cfg.FleetURL != "" {
 		log.Printf("falcon fleet: this process is the hub, so FALCON_FLEET_URL is ignored")
@@ -290,10 +286,10 @@ func main() {
 	go q.Run(ctx)
 	go store.Janitor(ctx, db, api.Retention)
 
+	if err := cfg.CheckToken(); err != nil {
+		log.Fatalf("falcon: %v", err)
+	}
 	if cfg.Token == "" {
-		if !cfg.ListensOnLoopback() && !cfg.AllowOpen {
-			log.Fatalf("falcon: FALCON_TOKEN is empty and FALCON_LISTEN=%s is not loopback. Set a token, or set FALCON_ALLOW_OPEN=true if a firewall in front of this host is the only thing you want.", cfg.Listen)
-		}
 		log.Printf("falcon: FALCON_TOKEN is empty. Switch API is open on %s.", cfg.Listen)
 	}
 	if cfg.MaxBody > 0 {
