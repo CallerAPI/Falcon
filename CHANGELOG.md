@@ -78,6 +78,9 @@ Changed
 
 Fixed
 
+- The call bridge stores a hangup of the caller as ended by the caller,
+  also when it reads the BYE before the ACK. Before, such a call could be
+  stored as ended by Falcon.
 - A new call no longer waits while Falcon reads its own statistics or
   stores other calls. The alert check every minute, the dashboard, and the
   exports have a database connection of their own, and so have the reads

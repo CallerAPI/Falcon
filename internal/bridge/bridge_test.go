@@ -396,6 +396,8 @@ func answerWith(rtpPort int, ring bool) func(in *inbound) {
 			_ = in.dlg.Respond(180, "Ringing", nil)
 			time.Sleep(100 * time.Millisecond)
 		}
+		// A row stores whole milliseconds, and the tests want them above 0.
+		time.Sleep(2 * time.Millisecond)
 		_ = in.dlg.RespondSDP(sdpFor(rtpPort))
 	}
 }
@@ -512,6 +514,45 @@ func TestBridgeHangsUpTheCallerWhenTheFarEndLeaves(t *testing.T) {
 		t.Fatal("the caller was left up after the far end hung up")
 	}
 	waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(callIDOf(dlgA.InviteRequest)).EndedBy == endCallee })
+}
+
+// sipgo can read the caller's BYE before its ACK. The caller ended the call
+// then too, not Falcon.
+func TestCallerByeBeforeItsAckIsACallerHangup(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	h.sw.onB = answerWith(30002, false)
+	for range 20 {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		dlgA, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dlgA.Do(ctx, sip.NewRequest(sip.BYE, dlgA.InviteResponse.Contact().Address)); err != nil {
+			t.Fatalf("caller bye: %v", err)
+		}
+		h.wantBye((<-h.sw.legBs).req)
+		callID := callIDOf(dlgA.InviteRequest)
+		waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(callID).EndMS > 0 })
+		if by := h.mediaRow(callID).EndedBy; by != endCaller {
+			t.Fatalf("ended by %s", by)
+		}
+		cancel()
+	}
+}
+
+// With no ACK and no BYE, Falcon ends the call.
+func TestCallerThatNeverSendsItsAckIsHungUpByFalcon(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	h.sw.onB = answerWith(30002, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	dlgA, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ringing().aTx.Terminate() // Falcon can not send its 200 again.
+	h.wantBye(dlgA.InviteRequest)
+	waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(callIDOf(dlgA.InviteRequest)).EndedBy == endFalcon })
 }
 
 // A far end may hang up right after its answer, while Falcon still answers

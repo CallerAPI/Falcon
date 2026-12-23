@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/callerapi/falcon/internal/config"
@@ -182,6 +183,7 @@ type call struct {
 	torn       sync.Once
 	done       chan struct{}
 	finalizing sync.WaitGroup
+	callerBye  atomic.Bool // the caller sent a BYE
 }
 
 // later runs one database write of this call after the ones before it, so
@@ -539,8 +541,15 @@ func (c *call) connect() {
 	c.saveLive()
 	go c.watch()
 	if err := c.a.WriteResponse(res); err != nil {
-		log.Printf("falcon bridge: caller did not confirm %s: %v", c.id, err)
-		c.hangup(endFalcon)
+		// sipgo reads ACK and BYE in two goroutines. A BYE that is read
+		// first also ends the wait for the ACK. Hang up here too: a BYE
+		// from before Falcon's ACK could not end the far end.
+		why := endCaller
+		if !c.callerBye.Load() {
+			why = endFalcon
+			log.Printf("falcon bridge: caller did not confirm %s: %v", c.id, err)
+		}
+		c.hangup(why)
 	}
 }
 
@@ -691,6 +700,8 @@ func (c *call) ack(req *sip.Request, tx sip.ServerTransaction) {
 func (c *call) bye(req *sip.Request, tx sip.ServerTransaction) {
 	switch callIDOf(req) {
 	case c.id:
+		// Before ReadBye, because that ends the wait in connect.
+		c.callerBye.Store(true)
 		if err := c.a.ReadBye(req, tx); err != nil {
 			_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
 			return
