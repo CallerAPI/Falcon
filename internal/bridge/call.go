@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/callerapi/falcon/internal/config"
@@ -160,6 +161,8 @@ type call struct {
 	row          store.MediaCall
 
 	mu         sync.Mutex
+	sigMu      sync.Mutex
+	callerBye  atomic.Bool
 	aSDP       []byte
 	bSDP       []byte
 	codec      string
@@ -539,8 +542,34 @@ func (c *call) connect() {
 	c.saveLive()
 	go c.watch()
 	if err := c.a.WriteResponse(res); err != nil {
+		// sipgo delivers ACK and BYE on separate goroutines. A caller that
+		// hangs up at once can end the dialog before the ACK is read.
+		// WriteResponse then reports that no ACK arrived. The BYE handler
+		// already ends both legs, so this is not a missing confirmation.
+		if c.callerLeft() {
+			return
+		}
 		log.Printf("falcon bridge: caller did not confirm %s: %v", c.id, err)
 		c.hangup(endFalcon)
+	}
+}
+
+// callerLeft reports that the caller already hung up, or that the call is
+// already torn down. A BYE that races the ACK takes this path. A late ACK
+// can also move the dialog out of Ended, so the BYE flag is the stable
+// signal.
+func (c *call) callerLeft() bool {
+	if c.callerBye.Load() {
+		return true
+	}
+	if c.a != nil && c.a.LoadState() == sip.DialogStateEnded {
+		return true
+	}
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -681,6 +710,8 @@ func (c *call) watch() {
 
 func (c *call) ack(req *sip.Request, tx sip.ServerTransaction) {
 	if callIDOf(req) == c.id && c.a != nil {
+		c.sigMu.Lock()
+		defer c.sigMu.Unlock()
 		_ = c.a.ReadAck(req, tx)
 	}
 }
@@ -691,10 +722,16 @@ func (c *call) ack(req *sip.Request, tx sip.ServerTransaction) {
 func (c *call) bye(req *sip.Request, tx sip.ServerTransaction) {
 	switch callIDOf(req) {
 	case c.id:
+		c.sigMu.Lock()
+		defer c.sigMu.Unlock()
 		if err := c.a.ReadBye(req, tx); err != nil {
 			_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
 			return
 		}
+		// WriteResponse can return as soon as ReadBye ends the dialog.
+		// Record the hangup before the far end BYE, so connect does not
+		// treat the missing ACK wait as a failed confirmation.
+		c.callerBye.Store(true)
 		c.hangupB()
 		c.teardown(endCaller)
 	case c.bID:

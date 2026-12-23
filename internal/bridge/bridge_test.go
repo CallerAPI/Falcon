@@ -841,7 +841,9 @@ func TestCarriedCallDoesNotWaitForTheDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the call waited for the database: %v", err)
 	}
-	_ = dlgA.Ack(ctx)
+	if err := dlgA.Ack(ctx); err != nil {
+		t.Fatalf("caller ack: %v", err)
+	}
 	if err := dlgA.Bye(ctx); err != nil {
 		t.Fatalf("caller bye: %v", err)
 	}
@@ -856,11 +858,44 @@ func TestCarriedCallDoesNotWaitForTheDatabase(t *testing.T) {
 	}
 	release()
 	waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(callID).EndMS > 0 })
-	if row := h.mediaRow(callID); row.Status != 200 || row.AnswerMS <= 0 || row.EndedBy != endCaller || row.EventID == 0 {
+	// AnswerMS is whole milliseconds from the INVITE. A loopback answer
+	// can land in the same millisecond, so Status 200 is the answer proof.
+	if row := h.mediaRow(callID); row.Status != 200 || row.EndedBy != endCaller || row.EventID == 0 {
 		t.Errorf("row %+v", row)
 	}
 	if rows, err := h.db.LiveCalls(context.Background()); err != nil || len(rows) != 0 {
 		t.Errorf("%d ended calls are still saved as live, %v", len(rows), err)
+	}
+}
+
+// sipgo handles ACK and BYE on separate goroutines. A caller that hangs up
+// as soon as the answer arrives must still be recorded as the one who ended
+// the call.
+func TestCallerHangupRightAfterAnswerIsEndedByCaller(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	caller, callee := newEndpoint(t), newEndpoint(t)
+	h.sw.onB = answerWith(callee.port(), false)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	dlgA, _, err := h.sw.call(ctx, h.bridgeAddr(), caller.port())
+	if err != nil {
+		t.Fatalf("carry: %v", err)
+	}
+	if err := dlgA.Ack(ctx); err != nil {
+		t.Fatalf("caller ack: %v", err)
+	}
+	if err := dlgA.Bye(ctx); err != nil {
+		t.Fatalf("caller bye: %v", err)
+	}
+	select {
+	case <-h.sw.byes:
+	case <-ctx.Done():
+		t.Fatal("the far end was left up")
+	}
+	callID := callIDOf(dlgA.InviteRequest)
+	waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(callID).EndMS > 0 })
+	if row := h.mediaRow(callID); row.Status != 200 || row.EndedBy != endCaller {
+		t.Errorf("row %+v", row)
 	}
 }
 
@@ -879,7 +914,9 @@ func TestStopKeepsTheRowOfACarriedCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("carry: %v", err)
 	}
-	_ = dlgA.Ack(ctx)
+	if err := dlgA.Ack(ctx); err != nil {
+		t.Fatalf("caller ack: %v", err)
+	}
 	callID := callIDOf(dlgA.InviteRequest)
 	h.cancel()
 	release()
@@ -888,7 +925,7 @@ func TestStopKeepsTheRowOfACarriedCall(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("bridge did not stop")
 	}
-	if row := h.mediaRow(callID); row.ID == 0 || row.AnswerMS <= 0 || row.EndMS <= 0 || row.EndedBy != endShutdown {
+	if row := h.mediaRow(callID); row.ID == 0 || row.Status != 200 || row.EndMS <= 0 || row.EndedBy != endShutdown {
 		t.Errorf("row %+v", row)
 	}
 	if rows, err := h.db.LiveCalls(context.Background()); err != nil || len(rows) != 0 {
