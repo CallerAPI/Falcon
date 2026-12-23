@@ -619,9 +619,10 @@ The bridge does not create FAS of its own:
 - On shutdown Falcon hangs up both legs of every call it carries.
 - After a crash or a kill, Falcon hangs up both legs of every call that
   was up when it starts again. Run it under a supervisor that restarts
-  it, such as a Docker restart policy or systemd. If the host does not
-  come back, the switch's own RTP timeout ends those calls, so keep it
-  on.
+  it, such as a Docker restart policy or systemd. Falcon may miss a call
+  that was answered in the moment of the crash. The switch's own RTP
+  timeout ends that call, and every call if the host does not come back,
+  so keep it on.
 - A loop guard refuses a call that Falcon itself sent.
 
 The bridge fails clean. A call it cannot carry gets `503`, so the switch

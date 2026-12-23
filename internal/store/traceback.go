@@ -148,7 +148,7 @@ func (s *SQLite) UpdateTraceback(ctx context.Context, c TracebackCase) error {
 }
 
 func (s *SQLite) Traceback(ctx context.Context, id int64) (TracebackCase, bool, error) {
-	c, err := scanTraceback(s.db.QueryRowContext(ctx, `SELECT `+tracebackColumns+` FROM tracebacks WHERE id = ?`, id))
+	c, err := scanTraceback(s.calls.QueryRowContext(ctx, `SELECT `+tracebackColumns+` FROM tracebacks WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return TracebackCase{}, false, nil
 	}
@@ -171,7 +171,7 @@ func (s *SQLite) TracebacksBetween(ctx context.Context, from, to time.Time) ([]T
 }
 
 func (s *SQLite) queryTracebacks(ctx context.Context, q string, args ...any) ([]TracebackCase, error) {
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.reports.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +208,7 @@ func (s *SQLite) FindCalls(ctx context.Context, from, to []string, start, end ti
 		}
 	}
 	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, selectEvents(true)+" WHERE "+strings.Join(where, " AND ")+" ORDER BY id DESC LIMIT ?", args...)
+	rows, err := s.reports.QueryContext(ctx, selectEvents(true)+" WHERE "+strings.Join(where, " AND ")+" ORDER BY id DESC LIMIT ?", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +219,7 @@ func (s *SQLite) FindCalls(ctx context.Context, from, to []string, start, end ti
 // SourceTraffic groups inbound calls in [from, to) by source address and
 // signer code. The caller maps each group to an upstream.
 func (s *SQLite) SourceTraffic(ctx context.Context, from, to time.Time) ([]SourceTraffic, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.reports.QueryContext(ctx, `
 SELECT COALESCE(source_ip, ''), COALESCE(signer_spc, ''), COUNT(*),
   SUM(CASE WHEN action = 'reject' THEN 1 ELSE 0 END),
   SUM(CASE WHEN action IN ('flag', 'challenge') THEN 1 ELSE 0 END),

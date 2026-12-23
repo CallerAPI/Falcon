@@ -222,7 +222,7 @@ func (s *SQLite) MediaCallByCallID(ctx context.Context, callID string) (MediaCal
 	if strings.TrimSpace(callID) == "" {
 		return MediaCall{}, false, nil
 	}
-	m, err := scanMedia(s.db.QueryRowContext(ctx, `SELECT `+mediaColumns+` FROM media_calls WHERE call_id = ? ORDER BY id DESC LIMIT 1`, callID))
+	m, err := scanMedia(s.calls.QueryRowContext(ctx, `SELECT `+mediaColumns+` FROM media_calls WHERE call_id = ? ORDER BY id DESC LIMIT 1`, callID))
 	if err == sql.ErrNoRows {
 		return MediaCall{}, false, nil
 	}
@@ -231,7 +231,7 @@ func (s *SQLite) MediaCallByCallID(ctx context.Context, callID string) (MediaCal
 
 // MediaCall returns one bridged call by id.
 func (s *SQLite) MediaCall(ctx context.Context, id int64) (MediaCall, bool, error) {
-	m, err := scanMedia(s.db.QueryRowContext(ctx, `SELECT `+mediaColumns+` FROM media_calls WHERE id = ?`, id))
+	m, err := scanMedia(s.calls.QueryRowContext(ctx, `SELECT `+mediaColumns+` FROM media_calls WHERE id = ?`, id))
 	if err == sql.ErrNoRows {
 		return MediaCall{}, false, nil
 	}
@@ -241,7 +241,7 @@ func (s *SQLite) MediaCall(ctx context.Context, id int64) (MediaCall, bool, erro
 // MediaTotals counts bridged calls, recordings, and false answers.
 func (s *SQLite) MediaTotals(ctx context.Context, from, to time.Time) (MediaTotals, error) {
 	var t MediaTotals
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),
+	err := s.reports.QueryRowContext(ctx, `SELECT COUNT(*),
   COALESCE(SUM(CASE WHEN answer_ms > 0 THEN 1 ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN COALESCE(recording, '') != '' THEN 1 ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN COALESCE(fas, '') != '' THEN 1 ELSE 0 END), 0),
@@ -254,7 +254,7 @@ FROM media_calls WHERE started_unix >= ? AND started_unix < ?`, from.UnixMilli()
 
 // RouteStats groups bridged calls by route. The default path is "".
 func (s *SQLite) RouteStats(ctx context.Context, from, to time.Time) ([]RouteStat, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT COALESCE(route, ''), COUNT(*),
+	rows, err := s.reports.QueryContext(ctx, `SELECT COALESCE(route, ''), COUNT(*),
   COALESCE(SUM(CASE WHEN answer_ms > 0 THEN 1 ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN COALESCE(fas, '') != '' THEN 1 ELSE 0 END), 0),
   COALESCE(SUM(fas_ms), 0) / 1000.0,
@@ -286,7 +286,7 @@ GROUP BY 1 ORDER BY 4 DESC, 2 DESC`, from.UnixMilli(), to.UnixMilli())
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	kinds, err := s.db.QueryContext(ctx, `SELECT COALESCE(route, ''), fas, COUNT(*) FROM media_calls
+	kinds, err := s.reports.QueryContext(ctx, `SELECT COALESCE(route, ''), fas, COUNT(*) FROM media_calls
 WHERE started_unix >= ? AND started_unix < ? AND COALESCE(fas, '') != '' GROUP BY 1, 2`, from.UnixMilli(), to.UnixMilli())
 	if err != nil {
 		return nil, err
@@ -319,7 +319,7 @@ func (s *SQLite) ExpiredRecordings(ctx context.Context, before time.Time, limit 
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+mediaColumns+` FROM media_calls
+	rows, err := s.reports.QueryContext(ctx, `SELECT `+mediaColumns+` FROM media_calls
 WHERE COALESCE(recording, '') != '' AND started_unix < ? ORDER BY id ASC LIMIT ?`, before.UnixMilli(), limit)
 	if err != nil {
 		return nil, err
@@ -344,7 +344,7 @@ func (s *SQLite) ClearRecording(ctx context.Context, id int64) error {
 
 // Routes lists vendor routes, longest prefix first.
 func (s *SQLite) Routes(ctx context.Context) ([]Route, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, prefix, label, strip, COALESCE(target, ''), carry, created_at FROM routes ORDER BY LENGTH(prefix) DESC, prefix`)
+	rows, err := s.calls.QueryContext(ctx, `SELECT id, prefix, label, strip, COALESCE(target, ''), carry, created_at FROM routes ORDER BY LENGTH(prefix) DESC, prefix`)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +412,7 @@ func (s *SQLite) Latency(ctx context.Context, from, to time.Time) (LatencyStats,
 	var st LatencyStats
 	f, t := from.UTC().Unix(), to.UTC().Unix()
 	var avg float64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(AVG(latency_us), 0) FROM events
+	if err := s.reports.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(AVG(latency_us), 0) FROM events
 WHERE received_unix >= ? AND received_unix < ? AND latency_us > 0`, f, t).Scan(&st.Count, &avg); err != nil {
 		return st, err
 	}
@@ -423,7 +423,7 @@ WHERE received_unix >= ? AND received_unix < ? AND latency_us > 0`, f, t).Scan(&
 	at := func(q float64) (float64, error) {
 		off := int(float64(st.Count-1) * q)
 		var us int64
-		err := s.db.QueryRowContext(ctx, `SELECT latency_us FROM events
+		err := s.reports.QueryRowContext(ctx, `SELECT latency_us FROM events
 WHERE received_unix >= ? AND received_unix < ? AND latency_us > 0 ORDER BY latency_us LIMIT 1 OFFSET ?`, f, t, off).Scan(&us)
 		return float64(us) / 1000, err
 	}

@@ -97,6 +97,7 @@ type options struct {
 	peers      []netip.Prefix
 	carryAll   bool
 	direction  string
+	calls      func(*store.SQLite) CallLog
 }
 
 var portBase = 43000
@@ -122,6 +123,10 @@ func newHarness(t *testing.T, o options) *harness {
 	}
 	h := &harness{t: t, db: db, sink: &captureSink{}, dir: filepath.Join(dir, "recordings"), done: make(chan struct{})}
 	h.screen = &fakeScreen{db: db, action: o.action, held: o.held}
+	calls := CallLog(db)
+	if o.calls != nil {
+		calls = o.calls(db)
+	}
 	portBase += 200
 	br, err := New(Config{
 		Listen: "127.0.0.1:0", Peers: o.peers, MediaIP: "127.0.0.1",
@@ -129,7 +134,7 @@ func newHarness(t *testing.T, o options) *harness {
 		MaxDuration: time.Hour, RTPTimeout: o.rtpTimeout, ScreenTimeout: time.Second,
 		RecordingsDir: h.dir, RecordMax: 120, FASHold: 1500 * time.Millisecond, FASMaxRingback: 2 * time.Second,
 		PassStatus: 503, Direction: o.direction, Version: "test", InstallID: "0123456789abcdef",
-	}, h.screen, fakeControls{mode: o.mode, fasMode: o.fasMode, carryAll: o.carryAll}, h.sink, db)
+	}, h.screen, fakeControls{mode: o.mode, fasMode: o.fasMode, carryAll: o.carryAll}, h.sink, calls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,6 +679,121 @@ func TestBridgeEndsALoopWithoutTheLegHeader(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the copy got no answer")
+	}
+}
+
+// busyLog is a database whose writes wait until free is closed.
+type busyLog struct {
+	*store.SQLite
+	free chan struct{}
+}
+
+func (l busyLog) InsertMediaCall(ctx context.Context, m store.MediaCall) (int64, error) {
+	<-l.free
+	return l.SQLite.InsertMediaCall(ctx, m)
+}
+
+func (l busyLog) SaveLiveCall(ctx context.Context, c store.LiveCall) error {
+	<-l.free
+	return l.SQLite.SaveLiveCall(ctx, c)
+}
+
+// A carried call is set up, answered, and hung up while the database takes
+// no writes. Its rows are complete once the database is free again.
+func TestCarriedCallDoesNotWaitForTheDatabase(t *testing.T) {
+	free := make(chan struct{})
+	release := sync.OnceFunc(func() { close(free) })
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true, calls: func(db *store.SQLite) CallLog { return busyLog{db, free} }})
+	t.Cleanup(release)
+	caller, callee := newEndpoint(t), newEndpoint(t)
+	h.sw.onB = answerWith(callee.port(), false)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	dlgA, _, err := h.sw.call(ctx, h.bridgeAddr(), caller.port())
+	if err != nil {
+		t.Fatalf("the call waited for the database: %v", err)
+	}
+	_ = dlgA.Ack(ctx)
+	if err := dlgA.Bye(ctx); err != nil {
+		t.Fatalf("caller bye: %v", err)
+	}
+	select {
+	case <-h.sw.byes:
+	case <-ctx.Done():
+		t.Fatal("the far end was left up")
+	}
+	callID := callIDOf(dlgA.InviteRequest)
+	if row := h.mediaRow(callID); row.ID != 0 {
+		t.Fatalf("the test database was not busy: %+v", row)
+	}
+	release()
+	waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(callID).EndMS > 0 })
+	if row := h.mediaRow(callID); row.Status != 200 || row.AnswerMS <= 0 || row.EndedBy != endCaller || row.EventID == 0 {
+		t.Errorf("row %+v", row)
+	}
+	if rows, err := h.db.LiveCalls(context.Background()); err != nil || len(rows) != 0 {
+		t.Errorf("%d ended calls are still saved as live, %v", len(rows), err)
+	}
+}
+
+// A stop ends the context of the server. A call that Falcon carried while
+// the database was busy must still get its row.
+func TestStopKeepsTheRowOfACarriedCall(t *testing.T) {
+	free := make(chan struct{})
+	release := sync.OnceFunc(func() { close(free) })
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true, calls: func(db *store.SQLite) CallLog { return busyLog{db, free} }})
+	t.Cleanup(release)
+	caller, callee := newEndpoint(t), newEndpoint(t)
+	h.sw.onB = answerWith(callee.port(), false)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	dlgA, _, err := h.sw.call(ctx, h.bridgeAddr(), caller.port())
+	if err != nil {
+		t.Fatalf("carry: %v", err)
+	}
+	_ = dlgA.Ack(ctx)
+	callID := callIDOf(dlgA.InviteRequest)
+	h.cancel()
+	release()
+	select {
+	case <-h.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("bridge did not stop")
+	}
+	if row := h.mediaRow(callID); row.ID == 0 || row.AnswerMS <= 0 || row.EndMS <= 0 || row.EndedBy != endShutdown {
+		t.Errorf("row %+v", row)
+	}
+	if rows, err := h.db.LiveCalls(context.Background()); err != nil || len(rows) != 0 {
+		t.Errorf("%d ended calls are still saved as live, %v", len(rows), err)
+	}
+}
+
+// The end of a call can come while its answer is on the way. A call saved
+// after its end would stay in the list of live calls, and the next start
+// would hang it up again.
+func TestNoCallIsSavedAfterItEnded(t *testing.T) {
+	db, err := store.OpenSQLite(filepath.Join(t.TempDir(), "falcon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv := &Server{calls: db, byID: map[string]*call{}, pending: map[string]pendingLeg{}}
+	c := &call{s: srv, id: "ended", started: time.Now(), done: make(chan struct{})}
+	srv.wg.Add(1)
+	c.teardown(endCallee)
+	srv.wg.Wait()
+	c.mu.Lock()
+	c.live = store.LiveCall{CallID: c.id, AInvite: "a", BInvite: "b", BOK: "ok", Saved: time.Now()}
+	c.mu.Unlock()
+	c.saveLive()
+	c.mu.Lock()
+	stored := c.stored
+	c.mu.Unlock()
+	if stored != nil {
+		<-stored
+	}
+	if rows, err := db.LiveCalls(context.Background()); err != nil || len(rows) != 0 {
+		t.Errorf("%d calls saved after the end, %v", len(rows), err)
 	}
 }
 

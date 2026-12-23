@@ -168,7 +168,14 @@ func (s *SQLite) EventByCallID(ctx context.Context, callID string) (Event, bool,
 	if strings.TrimSpace(callID) == "" {
 		return Event{}, false, nil
 	}
-	ev, err := scanEvent(s.db.QueryRowContext(ctx, selectEvents(false)+` WHERE call_id = ? ORDER BY id DESC LIMIT 1`, callID))
+	read := func() (Event, error) {
+		return scanEvent(s.calls.QueryRowContext(ctx, selectEvents(false)+` WHERE call_id = ? ORDER BY id DESC LIMIT 1`, callID))
+	}
+	ev, err := read()
+	if err == sql.ErrNoRows {
+		s.flush() // the call may still be queued
+		ev, err = read()
+	}
 	if err == sql.ErrNoRows {
 		return Event{}, false, nil
 	}
@@ -184,13 +191,24 @@ func (s *SQLite) SetOutcome(ctx context.Context, callID string, o Outcome) (Even
 	if o.Answered {
 		answered = 1
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE events SET answered = ?, duration_s = ?, hangup_cause = ?, ended_unix = ?
+	update := func() (int64, error) {
+		res, err := s.db.ExecContext(ctx, `UPDATE events SET answered = ?, duration_s = ?, hangup_cause = ?, ended_unix = ?
 WHERE id = (SELECT id FROM events WHERE call_id = ? ORDER BY id DESC LIMIT 1)`,
-		answered, o.DurationS, o.HangupCause, time.Now().Unix(), callID)
+			answered, o.DurationS, o.HangupCause, time.Now().Unix(), callID)
+		if err != nil {
+			return 0, err
+		}
+		return res.RowsAffected()
+	}
+	n, err := update()
+	if err == nil && n == 0 {
+		s.flush() // the call may still be queued
+		n, err = update()
+	}
 	if err != nil {
 		return Event{}, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		return Event{}, errors.New("no event with that call id")
 	}
 	row := s.db.QueryRowContext(ctx, selectEvents(false)+` WHERE call_id = ? ORDER BY id DESC LIMIT 1`, callID)
@@ -205,29 +223,26 @@ func (s *SQLite) MarkSampled(ctx context.Context, id int64) error {
 
 // CallerActivity summarises one calling number since a time.
 func (s *SQLite) CallerActivity(ctx context.Context, from string, since time.Time) (Activity, error) {
-	return s.activity(ctx, "from_num", from, since)
+	return activity(ctx, s.calls, "from_num", from, since)
 }
 
 // CustomerActivity summarises one customer since a time.
 func (s *SQLite) CustomerActivity(ctx context.Context, customer string, since time.Time) (Activity, error) {
-	return s.activity(ctx, "customer", customer, since)
+	return activity(ctx, s.reports, "customer", customer, since)
 }
 
-func (s *SQLite) activity(ctx context.Context, col, val string, since time.Time) (Activity, error) {
+func activity(ctx context.Context, db *sql.DB, col, val string, since time.Time) (Activity, error) {
 	var a Activity
 	if val == "" {
 		return a, nil
 	}
-	err := s.db.QueryRowContext(ctx, `
-SELECT COUNT(*), COUNT(DISTINCT to_num), COUNT(DISTINCT from_num),
-  COUNT(answered), COALESCE(SUM(answered), 0), COALESCE(SUM(CASE WHEN answered = 1 THEN duration_s ELSE 0 END), 0),
-  SUM(CASE WHEN action = 'reject' THEN 1 ELSE 0 END), COALESCE(SUM(honeypot), 0)
-FROM events WHERE `+col+` = ? AND received_unix >= ?`, val, since.Unix()).Scan(
+	sums, last := activityQueries(col)
+	err := db.QueryRowContext(ctx, sums, val, since.Unix()).Scan(
 		&a.Calls, &a.DistinctCallees, &a.DistinctCallers, &a.Completed, &a.Answered, &a.TalkSeconds, &a.Rejects, &a.HoneypotHits)
 	if err != nil {
 		return a, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT to_num FROM (SELECT id, to_num FROM events WHERE `+col+` = ? AND received_unix >= ? ORDER BY id DESC LIMIT 8) ORDER BY id ASC`, val, since.Unix())
+	rows, err := db.QueryContext(ctx, last, val, since.Unix())
 	if err != nil {
 		return a, err
 	}
@@ -242,13 +257,24 @@ FROM events WHERE `+col+` = ? AND received_unix >= ?`, val, since.Unix()).Scan(
 	return a, rows.Err()
 }
 
+// activityQueries reads only columns that the index events_caller has. With
+// one more column every INVITE would read the rows of the caller's last hour.
+func activityQueries(col string) (sums, last string) {
+	return `
+SELECT COUNT(*), COUNT(DISTINCT to_num), COUNT(DISTINCT from_num),
+  COUNT(answered), COALESCE(SUM(answered), 0), COALESCE(SUM(CASE WHEN answered = 1 THEN duration_s ELSE 0 END), 0),
+  COALESCE(SUM(CASE WHEN action = 'reject' THEN 1 ELSE 0 END), 0), COALESCE(SUM(honeypot), 0)
+FROM events WHERE ` + col + ` = ? AND received_unix >= ?`,
+		`SELECT to_num FROM (SELECT id, to_num FROM events WHERE ` + col + ` = ? AND received_unix >= ? ORDER BY id DESC LIMIT 8) ORDER BY id ASC`
+}
+
 // WindowActivity summarises every call since a time, for averages.
 func (s *SQLite) WindowActivity(ctx context.Context, since time.Time) (Activity, error) {
 	var a Activity
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reports.QueryRowContext(ctx, `
 SELECT COUNT(*), COUNT(DISTINCT to_num), COUNT(DISTINCT from_num),
   COUNT(answered), COALESCE(SUM(answered), 0), COALESCE(SUM(CASE WHEN answered = 1 THEN duration_s ELSE 0 END), 0),
-  SUM(CASE WHEN action = 'reject' THEN 1 ELSE 0 END), COALESCE(SUM(honeypot), 0)
+  COALESCE(SUM(CASE WHEN action = 'reject' THEN 1 ELSE 0 END), 0), COALESCE(SUM(honeypot), 0)
 FROM events WHERE received_unix >= ?`, since.Unix()).Scan(
 		&a.Calls, &a.DistinctCallees, &a.DistinctCallers, &a.Completed, &a.Answered, &a.TalkSeconds, &a.Rejects, &a.HoneypotHits)
 	return a, err
@@ -257,14 +283,14 @@ FROM events WHERE received_unix >= ?`, since.Unix()).Scan(
 // CountReason counts events in a window whose reasons carry a code.
 func (s *SQLite) CountReason(ctx context.Context, from, to time.Time, code string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE received_unix >= ? AND received_unix < ? AND reasons LIKE ?`,
+	err := s.reports.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE received_unix >= ? AND received_unix < ? AND reasons LIKE ?`,
 		from.Unix(), to.Unix(), `%"code":"`+code+`"%`).Scan(&n)
 	return n, err
 }
 
 // Customers lists the operator's accounts.
 func (s *SQLite) Customers(ctx context.Context) ([]Customer, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(name, ''), dids, created_at FROM customers ORDER BY id`)
+	rows, err := s.calls.QueryContext(ctx, `SELECT id, COALESCE(name, ''), dids, created_at FROM customers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +316,7 @@ func (s *SQLite) Customers(ctx context.Context) ([]Customer, error) {
 func (s *SQLite) Customer(ctx context.Context, id string) (Customer, bool, error) {
 	var c Customer
 	var dids, created string
-	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(name, ''), dids, created_at FROM customers WHERE id = ?`, id).Scan(&c.ID, &c.Name, &dids, &created)
+	err := s.calls.QueryRowContext(ctx, `SELECT id, COALESCE(name, ''), dids, created_at FROM customers WHERE id = ?`, id).Scan(&c.ID, &c.Name, &dids, &created)
 	if err == sql.ErrNoRows {
 		return c, false, nil
 	}
@@ -395,14 +421,14 @@ func (s *SQLite) NoteReason(ctx context.Context, eventID int64, reason score.Rea
 // have rejected or challenged.
 func (s *SQLite) HeldCount(ctx context.Context, from, to time.Time) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE received_unix >= ? AND received_unix < ? AND held = 1`, from.Unix(), to.Unix()).Scan(&n)
+	err := s.reports.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE received_unix >= ? AND received_unix < ? AND held = 1`, from.Unix(), to.Unix()).Scan(&n)
 	return n, err
 }
 
 // LastEventAt is when the newest event was received. Zero when empty.
 func (s *SQLite) LastEventAt(ctx context.Context) (time.Time, error) {
 	var at sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(received_unix) FROM events`).Scan(&at); err != nil {
+	if err := s.reports.QueryRowContext(ctx, `SELECT MAX(received_unix) FROM events`).Scan(&at); err != nil {
 		return time.Time{}, err
 	}
 	if !at.Valid {
@@ -416,7 +442,7 @@ func (s *SQLite) VoiceSamplesSince(ctx context.Context, from, to time.Time, limi
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples WHERE at_unix >= ? AND at_unix < ? ORDER BY id DESC LIMIT ?`, from.Unix(), to.Unix(), limit)
+	rows, err := s.reports.QueryContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples WHERE at_unix >= ? AND at_unix < ? ORDER BY id DESC LIMIT ?`, from.Unix(), to.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +481,7 @@ func (s *SQLite) ExpiredVoiceAudio(ctx context.Context, before time.Time, limit 
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples WHERE COALESCE(audio_path, '') != '' AND at_unix < ? ORDER BY id ASC LIMIT ?`, before.Unix(), limit)
+	rows, err := s.reports.QueryContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples WHERE COALESCE(audio_path, '') != '' AND at_unix < ? ORDER BY id ASC LIMIT ?`, before.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +499,7 @@ func (s *SQLite) ExpiredVoiceAudio(ctx context.Context, before time.Time, limit 
 
 // VoiceSample returns one sample by id.
 func (s *SQLite) VoiceSample(ctx context.Context, id int64) (VoiceSample, bool, error) {
-	v, err := scanVoice(s.db.QueryRowContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples WHERE id = ?`, id))
+	v, err := scanVoice(s.calls.QueryRowContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples WHERE id = ?`, id))
 	if err == sql.ErrNoRows {
 		return v, false, nil
 	}
@@ -509,7 +535,7 @@ func (s *SQLite) VoiceSamples(ctx context.Context, limit int) ([]VoiceSample, er
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := s.reports.QueryContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -528,7 +554,7 @@ func (s *SQLite) VoiceSamples(ctx context.Context, limit int) ([]VoiceSample, er
 // VoiceSampleByCallID returns the newest sample for a Call-ID. Live
 // sessions update one row across their webhook events.
 func (s *SQLite) VoiceSampleByCallID(ctx context.Context, callID string) (VoiceSample, bool, error) {
-	v, err := scanVoice(s.db.QueryRowContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples WHERE call_id = ? ORDER BY id DESC LIMIT 1`, callID))
+	v, err := scanVoice(s.calls.QueryRowContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples WHERE call_id = ? ORDER BY id DESC LIMIT 1`, callID))
 	if err == sql.ErrNoRows {
 		return v, false, nil
 	}
@@ -537,7 +563,7 @@ func (s *SQLite) VoiceSampleByCallID(ctx context.Context, callID string) (VoiceS
 
 // VoiceSampleForEvent returns the clip attached to an event.
 func (s *SQLite) VoiceSampleForEvent(ctx context.Context, eventID int64) (VoiceSample, bool, error) {
-	v, err := scanVoice(s.db.QueryRowContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples WHERE event_id = ? ORDER BY id DESC LIMIT 1`, eventID))
+	v, err := scanVoice(s.calls.QueryRowContext(ctx, `SELECT `+voiceColumns+` FROM voice_samples WHERE event_id = ? ORDER BY id DESC LIMIT 1`, eventID))
 	if err == sql.ErrNoRows {
 		return v, false, nil
 	}
@@ -550,7 +576,7 @@ func (s *SQLite) RecentPHashes(ctx context.Context, since time.Time, limit int) 
 	if limit <= 0 {
 		limit = 2000
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT phash FROM voice_samples WHERE at_unix >= ? AND phash <> '' ORDER BY id DESC LIMIT ?`, since.Unix(), limit)
+	rows, err := s.reports.QueryContext(ctx, `SELECT phash FROM voice_samples WHERE at_unix >= ? AND phash <> '' ORDER BY id DESC LIMIT ?`, since.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -569,11 +595,17 @@ func (s *SQLite) RecentPHashes(ctx context.Context, since time.Time, limit int) 
 // SamplesSince counts clips taken since a time, optionally for one customer.
 func (s *SQLite) SamplesSince(ctx context.Context, since time.Time, customer string) (int, error) {
 	var n int
-	var err error
-	if customer == "" {
-		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE sampled = 1 AND received_unix >= ?`, since.Unix()).Scan(&n)
-	} else {
-		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE sampled = 1 AND customer = ? AND received_unix >= ?`, customer, since.Unix()).Scan(&n)
-	}
+	q, args := samplesQuery(since, customer)
+	err := s.calls.QueryRowContext(ctx, q, args...).Scan(&n)
 	return n, err
+}
+
+// samplesQuery needs the partial indexes on sampled. Without them every
+// flagged call reads all calls of the hour.
+func samplesQuery(since time.Time, customer string) (string, []any) {
+	q, args := `SELECT COUNT(*) FROM events WHERE sampled = 1 AND received_unix >= ?`, []any{since.Unix()}
+	if customer != "" {
+		q, args = q+` AND customer = ?`, append(args, customer)
+	}
+	return q, args
 }

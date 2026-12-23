@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -43,7 +44,7 @@ func screenJSON(t *testing.T, srv *Server, body map[string]any) score.Result {
 	}
 	var res score.Result
 	_ = json.Unmarshal(w.Body.Bytes(), &res)
-	time.Sleep(30 * time.Millisecond) // the insert is asynchronous
+	time.Sleep(80 * time.Millisecond) // the event is stored within 50 ms
 	return res
 }
 
@@ -118,11 +119,81 @@ func TestOutboundSpoofIsRejectedAndPaged(t *testing.T) {
 	if data["kind"] != "outbound_spoof" || data["customer_id"] != "acme" || data["calling_number"] != "+18005551234" || data["suggested_action"] == "" {
 		t.Fatalf("webhook data: %v", data)
 	}
+	stored, _, err := srv.Store.EventByCallID(context.Background(), "spoof-1")
+	if err != nil || stored.ID == 0 || data["event_id"] != float64(stored.ID) {
+		t.Fatalf("alert names event %v, stored is %d %v", data["event_id"], stored.ID, err)
+	}
 	// Unknown customer: no inventory, no spoof verdict, still screened.
 	body := outboundInvite("+18005551234", "+14155550100", "unknown-1")
 	body["customer"] = "nobody"
 	if res := screenJSON(t, srv, body); hasReason(res, "caller_id_not_owned") {
 		t.Fatal("unknown customer treated as spoofing")
+	}
+}
+
+// fullStore is a database that takes no new events.
+type fullStore struct{ store.Store }
+
+func (fullStore) Queue(ev store.Event, done func(store.Event, error)) {
+	done(ev, errors.New("disk full"))
+}
+
+func TestOutboundSpoofPagesWhenTheEventIsNotStored(t *testing.T) {
+	srv, _ := newTestServer(t)
+	hooks := withHook(t, srv)
+	if w := do(t, srv, http.MethodPut, "/v1/customers", map[string]any{"id": "acme", "dids": []string{"+13125550100"}}); w.Code != 200 {
+		t.Fatalf("put customer: %d %s", w.Code, w.Body.String())
+	}
+	srv.Store = fullStore{srv.Store}
+	screenJSON(t, srv, outboundInvite("+18005551234", "+14155550100", "spoof-2"))
+	deadline := time.Now().Add(2 * time.Second)
+	for hooks.len() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := hooks.len(); n != 1 {
+		t.Fatalf("spoof alert webhooks = %d", n)
+	}
+}
+
+// The call bridge adds a header to the result after Screen has returned.
+// Nothing that Screen leaves running may read that map: Go can stop the
+// program when a map is read and written at the same moment. This test
+// needs -race to fail.
+func TestScreenLeavesTheHeadersToTheCaller(t *testing.T) {
+	srv, _ := newTestServer(t)
+	hooks := withHook(t, srv)
+	area, own, other, called := "+1312", "5550100", "5550177", "+1415"+"5550100"
+	if w := do(t, srv, http.MethodPut, "/v1/customers", map[string]any{"id": "acme", "dids": []string{area + own}}); w.Code != 200 {
+		t.Fatalf("put customer: %d %s", w.Code, w.Body.String())
+	}
+	for i, from := range []string{area + own, area + other} {
+		b, _ := json.Marshal(outboundInvite(from, called, fmt.Sprint("carried-", i)))
+		var req ScreenRequest
+		if err := json.Unmarshal(b, &req); err != nil {
+			t.Fatal(err)
+		}
+		res, err := srv.Screen(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Headers["X-Falcon-Bridge"] = "full" // as bridge.onInvite does
+		// Only sleep here. Any lock this goroutine takes before the insert
+		// is done would hide a read of the map from the race detector.
+		time.Sleep(150 * time.Millisecond)
+		if spoofed := res.Headers["X-Falcon-Block"] == "caller_id"; spoofed != (from == area+other) {
+			t.Fatalf("call %d from %s: caller ID block is %v", i, from, spoofed)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for hooks.len() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	got := hooks.snapshot()
+	if len(got) != 1 {
+		t.Fatalf("spoof alert webhooks = %d", len(got))
+	}
+	if data := got[0]["falcon"].(map[string]any)["data"].(map[string]any); data["call_id"] != "carried-1" {
+		t.Errorf("the alert is for call %v, want the first spoofed one", data["call_id"])
 	}
 }
 

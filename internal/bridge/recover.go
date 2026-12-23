@@ -26,7 +26,9 @@ const calleeCSeq = 1_000_000_000
 const callerCSeqStep = 100_000
 
 // saveLive stores the call so that a restart can hang it up. Falcon calls
-// it when the far end answers, and again when it answers the caller.
+// it when the far end answers, and again when it answers the caller. The
+// call does not wait for it. After a crash before the row is written, only
+// the switch can end the call.
 func (c *call) saveLive() {
 	c.mu.Lock()
 	row := c.live
@@ -34,11 +36,13 @@ func (c *call) saveLive() {
 	if row.BOK == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := c.s.calls.SaveLiveCall(ctx, row); err != nil {
-		log.Printf("falcon bridge: save %s for restart cleanup: %v", c.id, err)
-	}
+	c.later(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := c.s.calls.SaveLiveCall(ctx, row); err != nil {
+			log.Printf("falcon bridge: save %s for restart cleanup: %v", c.id, err)
+		}
+	})
 }
 
 // leftovers reads the calls a previous run left up. Serve reads them before

@@ -204,6 +204,7 @@ type Store interface {
 	TracebackStore
 	RollupStore
 	Insert(ctx context.Context, ev Event) (int64, error)
+	Queue(ev Event, done func(Event, error))
 	Recent(ctx context.Context, limit int) ([]Event, error)
 	Query(ctx context.Context, f Filter) ([]Event, error)
 	Get(ctx context.Context, id int64) (Event, error)

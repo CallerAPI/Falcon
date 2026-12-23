@@ -178,9 +178,33 @@ type call struct {
 	looped     bool
 	live       store.LiveCall
 	stopRing   context.CancelFunc
+	stored     chan struct{}
 	torn       sync.Once
 	done       chan struct{}
 	finalizing sync.WaitGroup
+}
+
+// later runs one database write of this call after the ones before it, so
+// that the call itself never waits for the database. stored closes when the
+// last write is done. Once the call has ended no new write starts: finish
+// waits only for the ones before, and a call saved after that would stay
+// in the list of live calls.
+func (c *call) later(write func()) {
+	c.mu.Lock()
+	if !c.endAt.IsZero() {
+		c.mu.Unlock()
+		return
+	}
+	before, stored := c.stored, make(chan struct{})
+	c.stored = stored
+	c.mu.Unlock()
+	go func() {
+		defer close(stored)
+		if before != nil {
+			<-before
+		}
+		write()
+	}()
 }
 
 // dialogInvite is the INVITE the dialog owns. sipgo 1.6 clones it and
@@ -254,9 +278,20 @@ func (c *call) run() {
 		c.teardown(endFailed)
 		return
 	}
-	if id, err := s.calls.InsertMediaCall(s.base(), c.row); err == nil {
+	row := c.row
+	c.later(func() {
+		// Not with the context of the server: a stop ends that one, and a
+		// call that Falcon carried while the database was busy would lose
+		// its row.
+		id, err := s.calls.InsertMediaCall(context.WithoutCancel(s.base()), row)
+		if err != nil {
+			log.Printf("falcon bridge: store %s: %v", c.id, err)
+			return
+		}
+		c.mu.Lock()
 		c.row.ID = id
-	}
+		c.mu.Unlock()
+	})
 	wait, stopWait := context.WithTimeout(context.Background(), ringTimeout)
 	c.mu.Lock()
 	c.stopRing = stopWait
@@ -735,6 +770,12 @@ func (c *call) teardown(why string) {
 
 func (c *call) finish() {
 	defer c.s.wg.Done()
+	c.mu.Lock()
+	stored := c.stored
+	c.mu.Unlock()
+	if stored != nil {
+		<-stored
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c.mu.Lock()

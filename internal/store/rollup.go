@@ -71,7 +71,7 @@ func (s *SQLite) CleanRollups(ctx context.Context, from, to time.Time, minCaller
 		sql := `SELECT ` + q.key + `, ` + q.label + `, COALESCE(MAX(` + verifiedSigner + `), ''), COALESCE(MAX(COALESCE(fingerprint, '')), ''), ` + rollupCounts +
 			` FROM events WHERE ` + cleanWhere + q.extra + q.groupBy
 		args := append([]any{lo, hi}, q.args...)
-		rows, err := s.db.QueryContext(ctx, sql, args...)
+		rows, err := s.reports.QueryContext(ctx, sql, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -125,7 +125,7 @@ func (s *SQLite) addCallees(ctx context.Context, rows []RollupRow, hi int64) err
 		}
 		q := `SELECT from_num, COUNT(DISTINCT to_num) FROM events WHERE received_unix >= ? AND received_unix < ?
   AND COALESCE(direction, '') != 'outbound' AND COALESCE(to_num, '') != '' AND from_num IN (` + placeholders(len(chunk)) + `) GROUP BY from_num`
-		res, err := s.db.QueryContext(ctx, q, args...)
+		res, err := s.reports.QueryContext(ctx, q, args...)
 		if err != nil {
 			return err
 		}

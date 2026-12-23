@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,6 +86,112 @@ func TestAlertsFireOnceWithinCooldownAndDeliver(t *testing.T) {
 	if len(stored) != len(fired) || !stored[0].Delivered {
 		t.Fatalf("stored alerts: %+v", stored)
 	}
+}
+
+// silentStore is a database that does not answer in time.
+type silentStore struct{ store.Store }
+
+func (silentStore) LastAlert(context.Context, string) (time.Time, bool, error) {
+	return time.Time{}, false, context.DeadlineExceeded
+}
+
+func (silentStore) AddAlert(context.Context, store.Alert) (int64, error) {
+	return 0, context.DeadlineExceeded
+}
+
+// Every spoofed call brings the same alert. The operator gets one an hour,
+// also while the webhook is slow, after a restart, and when the database
+// does not answer and has used up the time of the caller.
+func TestOneAlertAnHourForManyCalls(t *testing.T) {
+	db, err := store.OpenSQLite(t.TempDir() + "/c.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var sent atomic.Int32
+	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		sent.Add(1)
+		time.Sleep(50 * time.Millisecond)
+	}))
+	defer hook.Close()
+	now := time.Now().UTC()
+	watch := func(s store.Store) *Watcher {
+		return &Watcher{
+			Sources: Sources{Store: s, Thresholds: func(context.Context) Thresholds { return Thresholds{WebhookURL: hook.URL} }},
+			Now:     func() time.Time { return now },
+		}
+	}
+	burst := func(ctx context.Context, w *Watcher, want int32) {
+		t.Helper()
+		sent.Store(0)
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() { w.FireNow(ctx, Fired{Key: "spoof:acme", Severity: "critical"}) })
+		}
+		wg.Wait()
+		if n := sent.Load(); n != want {
+			t.Errorf("%d webhooks for 20 calls, want %d", n, want)
+		}
+	}
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	first := watch(db)
+	burst(context.Background(), first, 1)
+	burst(context.Background(), watch(db), 0) // a restart
+	burst(expired, watch(silentStore{db}), 1)
+	now = now.Add(61 * time.Minute)
+	burst(context.Background(), first, 1)
+}
+
+// flakyStore is a database that stops answering when told to.
+type flakyStore struct {
+	store.Store
+	silent atomic.Bool
+}
+
+func (f *flakyStore) LastAlert(ctx context.Context, key string) (time.Time, bool, error) {
+	if f.silent.Load() {
+		return time.Time{}, false, context.DeadlineExceeded
+	}
+	return f.Store.LastAlert(ctx, key)
+}
+
+// After a restart the store knows the alert of this hour. When the store
+// stops answering later in that hour, no second alert goes out.
+func TestNoSecondAlertWhenTheStoreFailsAfterARestart(t *testing.T) {
+	db, err := store.OpenSQLite(t.TempDir() + "/d.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var sent atomic.Int32
+	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent.Add(1) }))
+	defer hook.Close()
+	now := time.Now().UTC()
+	watch := func(s store.Store) *Watcher {
+		return &Watcher{
+			Sources: Sources{Store: s, Thresholds: func(context.Context) Thresholds { return Thresholds{WebhookURL: hook.URL} }},
+			Now:     func() time.Time { return now },
+		}
+	}
+	fire := func(w *Watcher, step string, want int32) {
+		t.Helper()
+		w.FireNow(context.Background(), Fired{Key: "spoof:acme", Severity: "critical"})
+		if n := sent.Load(); n != want {
+			t.Errorf("%s: %d webhooks, want %d", step, n, want)
+		}
+	}
+	fire(watch(db), "first call", 1)
+
+	flaky := &flakyStore{Store: db}
+	restarted := watch(flaky)
+	now = now.Add(10 * time.Minute)
+	fire(restarted, "after a restart", 1)
+	flaky.silent.Store(true)
+	fire(restarted, "store silent, same hour", 1)
+	now = now.Add(51 * time.Minute)
+	fire(restarted, "store silent, next hour", 2)
 }
 
 func TestAlertsRespectMinCalls(t *testing.T) {

@@ -63,7 +63,7 @@ func (s *Server) direction(ctx context.Context, req ScreenRequest, snap sipmsg.S
 	}
 	if id := strings.TrimSpace(req.Customer); id != "" {
 		cc := &score.CustomerCtx{ID: id}
-		if c, ok, err := s.Store.Customer(ctx, id); err == nil && ok {
+		if c, ok := s.customer(ctx, id); ok {
 			cc.Known = true
 			cc.HasDIDs = len(c.DIDs) > 0
 			cc.OwnsCaller = c.Owns(caller)
@@ -112,6 +112,16 @@ func (s *Server) customerList(ctx context.Context) []store.Customer {
 	return list
 }
 
+// customer finds one account in the cached list.
+func (s *Server) customer(ctx context.Context, id string) (store.Customer, bool) {
+	for _, c := range s.customerList(ctx) {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return store.Customer{}, false
+}
+
 func (s *Server) forgetCustomers() {
 	s.customersMu.Lock()
 	s.customers = nil
@@ -121,14 +131,14 @@ func (s *Server) forgetCustomers() {
 // spoofAlert pages the operator the moment one of their own customers
 // presents a number it does not own. This is the finding a regulator
 // fines for; it should not wait for a dashboard visit.
-func (s *Server) spoofAlert(ev store.Event, res score.Result) {
-	if s.Alerts == nil || res.Headers["X-Falcon-Block"] != "caller_id" || ev.Customer == "" {
+func (s *Server) spoofAlert(ev store.Event) {
+	if s.Alerts == nil || ev.Customer == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var dids []string
-	if c, ok, err := s.Store.Customer(ctx, ev.Customer); err == nil && ok {
+	if c, ok := s.customer(ctx, ev.Customer); ok {
 		dids = c.DIDs
 	}
 	s.Alerts.FireNow(ctx, alerts.Fired{

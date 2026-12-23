@@ -36,9 +36,44 @@ Changed
   that a spreadsheet would run as a formula now starts with an apostrophe.
   A script that reads these files must allow for it. `events.json` does not
   change.
+- Falcon stores the calls of 50 milliseconds together, and writes its
+  database through to the disk every few seconds, not after every call. A
+  normal stop stores every call. A crash of Falcon loses the calls of the
+  last moment: up to 26 at 400 calls per second in our test, more while
+  the disk is slow. A power loss or a crash of the operating system can
+  lose what was saved since the last write to the disk: calls, and also
+  rules, customers and settings. The file stays intact.
+- The call bridge no longer waits for the database before it sends a
+  carried call on or answers it. If Falcon crashes in the moment a carried
+  call is answered, the next start may not know that call and can not hang
+  it up. The switch's own RTP timeout then ends it, so keep it on.
+- Upgrade note: the first start adds three indexes to the database. That
+  took 9 seconds with 420,000 stored calls and takes longer with more.
+  Falcon does not answer until it is done, and the adapters let calls
+  through.
+- Leave free disk space beside the database. `falcon.db-wal` grows while
+  the dashboard or an export reads many calls, and is emptied a few
+  seconds after.
 
 Fixed
 
+- A new call no longer waits while Falcon reads its own statistics or
+  stores other calls. The alert check every minute, the dashboard, and the
+  exports have a database connection of their own, and so have the reads
+  for a call. Before, every call waited for them, and a switch lets a call
+  through unscreened after 2 seconds.
+- A flagged call no longer makes Falcon read every call of the last hour to
+  count the voice samples it took.
+- An alert fires once per hour for each key, also when many calls bring it
+  at the same moment or the database is slow. Before, a slow webhook got
+  one copy per call.
+- The `outbound_spoof` webhook names the stored event in `event_id`. It
+  was always 0.
+- The caller ID alert no longer reads the headers of an answer after the
+  call bridge has it. The bridge adds a header when it does not carry a
+  call (bridge full, no SDP in the INVITE, or shutting down), and Go can
+  stop a program that reads and writes one map at the same moment. We
+  found this with the race detector, not in a running Falcon.
 - Falcon now builds with Go 1.26.10. It refuses certificate chains
   through the compromised eMudhra intermediate CAs (disclosed
   2026-10-20). Falcon 0.9.48 and earlier use Go 1.23 and do not refuse

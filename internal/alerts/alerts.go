@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/callerapi/falcon/internal/store"
@@ -55,6 +56,10 @@ type Watcher struct {
 	Interval time.Duration
 	HTTP     *http.Client
 	Now      func() time.Time
+
+	// fired is when this process last fired each key.
+	mu    sync.Mutex
+	fired map[string]time.Time
 }
 
 // Fired is one alert about to be delivered.
@@ -201,7 +206,10 @@ func (w *Watcher) fire(ctx context.Context, f Fired) {
 	if cooldown <= 0 {
 		cooldown = time.Hour
 	}
-	if last, ok, _ := w.Store.LastAlert(ctx, f.Key); ok && w.now().Sub(last) < cooldown {
+	// The caller may have spent its time on a slow database. The one alert
+	// of this hour goes out anyway.
+	ctx = context.WithoutCancel(ctx)
+	if !w.claim(ctx, f.Key, cooldown) {
 		return
 	}
 	a := store.Alert{At: w.now(), Key: f.Key, Severity: f.Severity, Title: f.Title, Detail: f.Detail}
@@ -223,6 +231,36 @@ func (w *Watcher) fire(ctx context.Context, f Fired) {
 		log.Printf("falcon alert store: %v", err)
 	}
 	log.Printf("falcon alert [%s] %s", f.Severity, f.Title)
+}
+
+// claim takes a key for one cooldown and reports whether the caller may
+// fire it. Many calls can bring the same alert at once, and only the first
+// one gets it. The store knows the alerts from before a restart. When it
+// does not answer in time, the alert fires.
+func (w *Watcher) claim(ctx context.Context, key string, cooldown time.Duration) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	last, ok := w.fired[key]
+	if !ok {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		var err error
+		if last, ok, err = w.Store.LastAlert(ctx, key); err != nil {
+			log.Printf("falcon alert %s: last alert: %v", key, err)
+		}
+	}
+	now := w.now()
+	if w.fired == nil {
+		w.fired = map[string]time.Time{}
+	}
+	if ok && now.Sub(last) < cooldown {
+		// Keep what the store said. The next call does not ask again, and a
+		// store that stops answering can not bring a second alert.
+		w.fired[key] = last
+		return false
+	}
+	w.fired[key] = now
+	return true
 }
 
 // Deliver posts one alert. The body carries a Slack-compatible text field

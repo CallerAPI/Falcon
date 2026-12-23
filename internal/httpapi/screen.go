@@ -188,21 +188,24 @@ func (s *Server) Screen(ctx context.Context, req ScreenRequest) (score.Result, e
 			s.metrics.hold()
 		}
 	}
-	go s.spoofAlert(ev, decision)
-	go func(ev store.Event) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		id, err := s.Store.Insert(ctx, ev)
+	// Read the headers here. The caller owns them once this returns, and
+	// the call bridge adds one, so nothing started below may read them.
+	spoofed := decision.Headers["X-Falcon-Block"] == "caller_id"
+	s.Store.Queue(ev, func(ev store.Event, err error) {
+		// The alert names the stored event. It goes out with id 0 when the
+		// event was not stored.
+		if spoofed {
+			go s.spoofAlert(ev)
+		}
 		if err != nil {
 			log.Printf("falcon store: %v", err)
 			return
 		}
-		ev.ID = id
 		ev.RawSIP = ""
 		if b, err := json.Marshal(ev); err == nil {
 			s.hub.publish(b)
 		}
-	}(ev)
+	})
 
 	return result, nil
 }

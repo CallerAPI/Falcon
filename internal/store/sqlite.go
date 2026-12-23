@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/callerapi/falcon/internal/lists"
@@ -19,9 +20,23 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// SQLite is the one store. One file, WAL mode, one writer.
+// SQLite is the one store. One file, WAL mode, one writer. Reads have
+// connections of their own, so a new call waits neither for an insert nor
+// for a report.
 type SQLite struct {
 	db *sql.DB
+	// calls is for the short reads that a call waits for.
+	calls *sql.DB
+	// reports is for reads over many calls. It is one connection, so
+	// reports use one core at most.
+	reports *sql.DB
+	// stopCheckpoints ends the checkpoints of the open file.
+	stopCheckpoints func()
+
+	// flushMu is held while queued calls are stored, queueMu only for the
+	// queue itself.
+	flushMu, queueMu sync.Mutex
+	queue            []queued
 }
 
 func OpenSQLite(path string) (*SQLite, error) {
@@ -36,7 +51,11 @@ func (s *SQLite) open(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	// NORMAL syncs the disk at a checkpoint and not at every insert. A power
+	// loss can cost the newest rows, a crash of Falcon only the calls that
+	// are still queued. The checkpoints are in checkpoints, not in the
+	// commits.
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=wal_autocheckpoint(0)")
 	if err != nil {
 		return err
 	}
@@ -47,6 +66,22 @@ func (s *SQLite) open(path string) error {
 		s.db = nil
 		return err
 	}
+	for _, r := range []struct {
+		pool  **sql.DB
+		conns int
+	}{{&s.calls, 4}, {&s.reports, 1}} {
+		if *r.pool, err = sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=query_only(1)"); err != nil {
+			s.closeReaders()
+			return errors.Join(err, db.Close())
+		}
+		(*r.pool).SetMaxOpenConns(r.conns)
+		// By default two stay open, and each new one reads the schema again.
+		(*r.pool).SetMaxIdleConns(r.conns)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() { s.checkpoints(ctx) })
+	s.stopCheckpoints = func() { cancel(); wg.Wait() }
 	return nil
 }
 
@@ -61,6 +96,9 @@ func (s *SQLite) Checkpoint() error {
 
 // ReplaceFile closes the current file, copies src onto dest, and opens dest.
 func (s *SQLite) ReplaceFile(src, dest string) error {
+	s.flushMu.Lock() // queued calls go into the new file
+	defer s.flushMu.Unlock()
+	s.closeReaders()
 	if s.db != nil {
 		_ = s.Checkpoint()
 		if err := s.db.Close(); err != nil {
@@ -250,10 +288,13 @@ CREATE INDEX IF NOT EXISTS events_signer ON events(signer_spc, received_unix DES
 CREATE INDEX IF NOT EXISTS events_provider ON events(provider, received_unix DESC);
 CREATE INDEX IF NOT EXISTS events_source_ip ON events(source_ip, received_unix DESC);
 CREATE INDEX IF NOT EXISTS events_fingerprint ON events(fingerprint, received_unix DESC);
-CREATE INDEX IF NOT EXISTS events_from_recent ON events(from_num, received_unix DESC);
+CREATE INDEX IF NOT EXISTS events_caller ON events(from_num, received_unix DESC, to_num, action, answered, duration_s, honeypot);
+DROP INDEX IF EXISTS events_from_recent;
 CREATE INDEX IF NOT EXISTS events_customer ON events(customer, received_unix DESC);
 CREATE INDEX IF NOT EXISTS events_call_id ON events(call_id);
-CREATE INDEX IF NOT EXISTS events_fleet_pending ON events(fleet_sent, id);`)
+CREATE INDEX IF NOT EXISTS events_fleet_pending ON events(fleet_sent, id);
+CREATE INDEX IF NOT EXISTS events_sampled ON events(received_unix DESC) WHERE sampled = 1;
+CREATE INDEX IF NOT EXISTS events_sampled_customer ON events(customer, received_unix DESC) WHERE sampled = 1;`)
 	return err
 }
 
@@ -284,11 +325,18 @@ func (s *SQLite) addColumnIfMissing(table, column, typ string) error {
 	return err
 }
 
+// Insert stores one event at once. Queue is cheaper when many arrive.
 func (s *SQLite) Insert(ctx context.Context, ev Event) (int64, error) {
+	return insertEvent(ctx, s.db, ev)
+}
+
+func insertEvent(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, ev Event) (int64, error) {
 	if ev.ReceivedAt.IsZero() {
 		ev.ReceivedAt = time.Now().UTC()
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := db.ExecContext(ctx, `
 INSERT INTO events (received_at, received_unix, action, risk_score, source_ip, from_num, to_num, call_id, user_agent, attest,
   reasons, raw_sip, switch, exported, provider, verstat, signer_spc, signer_name, shaken, fingerprint, direction, customer, honeypot, sampled,
   latency_us, held)
@@ -344,7 +392,7 @@ func (s *SQLite) Query(ctx context.Context, f Filter) ([]Event, error) {
 	}
 	q += " ORDER BY id DESC LIMIT ?"
 	args = append(args, f.Limit)
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.reports.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -433,14 +481,14 @@ func whereFor(f Filter) ([]string, []any) {
 }
 
 func (s *SQLite) Get(ctx context.Context, id int64) (Event, error) {
-	row := s.db.QueryRowContext(ctx, selectEvents(true)+` WHERE id = ?`, id)
+	row := s.calls.QueryRowContext(ctx, selectEvents(true)+` WHERE id = ?`, id)
 	return scanEvent(row)
 }
 
 func (s *SQLite) Stats(ctx context.Context, from, to time.Time) (Stats, error) {
 	st := Stats{ByAction: map[string]int{}, ByVerstat: map[string]int{}, ByAttest: map[string]int{}}
 	f, t := from.UTC().Unix(), to.UTC().Unix()
-	row := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(AVG(risk_score), 0) FROM events WHERE received_unix >= ? AND received_unix < ?`, f, t)
+	row := s.reports.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(AVG(risk_score), 0) FROM events WHERE received_unix >= ? AND received_unix < ?`, f, t)
 	if err := row.Scan(&st.Total, &st.AvgScore); err != nil {
 		return st, err
 	}
@@ -448,7 +496,7 @@ func (s *SQLite) Stats(ctx context.Context, from, to time.Time) (Stats, error) {
 		col  string
 		into map[string]int
 	}{{"action", st.ByAction}, {"verstat", st.ByVerstat}, {"attest", st.ByAttest}} {
-		rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT COALESCE(%s, ''), COUNT(*) FROM events WHERE received_unix >= ? AND received_unix < ? GROUP BY 1`, g.col), f, t)
+		rows, err := s.reports.QueryContext(ctx, fmt.Sprintf(`SELECT COALESCE(%s, ''), COUNT(*) FROM events WHERE received_unix >= ? AND received_unix < ? GROUP BY 1`, g.col), f, t)
 		if err != nil {
 			return st, err
 		}
@@ -499,7 +547,7 @@ func (s *SQLite) Stats(ctx context.Context, from, to time.Time) (Stats, error) {
 
 func (s *SQLite) timeseries(ctx context.Context, from, to time.Time, step time.Duration) ([]Bucket, error) {
 	sec := int64(step.Seconds())
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.reports.QueryContext(ctx, `
 SELECT (received_unix / ?) * ? AS b,
   COUNT(*),
   SUM(CASE WHEN action = 'allow' THEN 1 ELSE 0 END),
@@ -549,7 +597,7 @@ func (s *SQLite) top(ctx context.Context, col string, from, to time.Time, limit 
 	q := fmt.Sprintf(`SELECT COALESCE(%s, '') AS name, COUNT(*) AS c FROM events
 WHERE received_unix >= ? AND received_unix < ? AND COALESCE(%s, '') != ''
 GROUP BY name ORDER BY c DESC LIMIT ?`, col, col)
-	rows, err := s.db.QueryContext(ctx, q, from.UTC().Unix(), to.UTC().Unix(), limit)
+	rows, err := s.reports.QueryContext(ctx, q, from.UTC().Unix(), to.UTC().Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -568,7 +616,7 @@ GROUP BY name ORDER BY c DESC LIMIT ?`, col, col)
 // topReasons counts reason codes from the JSON column. It reads at most a
 // few thousand recent rows in the window, which is enough for a ranking.
 func (s *SQLite) topReasons(ctx context.Context, from, to time.Time, limit int) ([]NameCount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT reasons FROM events WHERE received_unix >= ? AND received_unix < ? AND action != 'allow' ORDER BY id DESC LIMIT 5000`, from.UTC().Unix(), to.UTC().Unix())
+	rows, err := s.reports.QueryContext(ctx, `SELECT reasons FROM events WHERE received_unix >= ? AND received_unix < ? AND action != 'allow' ORDER BY id DESC LIMIT 5000`, from.UTC().Unix(), to.UTC().Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -608,7 +656,7 @@ func (s *SQLite) topReasons(ctx context.Context, from, to time.Time, limit int) 
 
 // Histogram returns ten buckets of risk score: 0-9, 10-19, ... 90-100.
 func (s *SQLite) Histogram(ctx context.Context, from, to time.Time) ([]int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT MIN(risk_score / 10, 9), COUNT(*) FROM events WHERE received_unix >= ? AND received_unix < ? GROUP BY 1`, from.UTC().Unix(), to.UTC().Unix())
+	rows, err := s.reports.QueryContext(ctx, `SELECT MIN(risk_score / 10, 9), COUNT(*) FROM events WHERE received_unix >= ? AND received_unix < ? GROUP BY 1`, from.UTC().Unix(), to.UTC().Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -669,7 +717,7 @@ SELECT COALESCE(%s, ''), %s, COUNT(*),
 FROM events
 WHERE received_unix >= ? AND received_unix < ? AND COALESCE(%s, '') != ''%s
 GROUP BY 1 ORDER BY 3 DESC LIMIT ?`, col, label, col, only)
-	rows, err := s.db.QueryContext(ctx, q, from.UTC().Unix(), to.UTC().Unix(), limit)
+	rows, err := s.reports.QueryContext(ctx, q, from.UTC().Unix(), to.UTC().Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -722,7 +770,7 @@ HAVING SUM(CASE WHEN action IN ('flag', 'challenge', 'reject') THEN 1 ELSE 0 END
 ORDER BY SUM(CASE WHEN action = 'flag' OR action = 'challenge' THEN 1 ELSE 0 END) DESC, MAX(risk_score) DESC, COUNT(DISTINCT to_num) DESC
 LIMIT ?`
 	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.reports.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -789,7 +837,7 @@ func (s *SQLite) attachReasons(ctx context.Context, from, to time.Time, directio
 		where += " AND (direction = ? OR direction = '' OR direction IS NULL)"
 		args = append(args, "inbound")
 	}
-	qrows, err := s.db.QueryContext(ctx, `SELECT from_num, COALESCE(reasons, '') FROM events WHERE `+where, args...)
+	qrows, err := s.reports.QueryContext(ctx, `SELECT from_num, COALESCE(reasons, '') FROM events WHERE `+where, args...)
 	if err != nil {
 		return err
 	}
@@ -853,7 +901,7 @@ func (s *SQLite) Unexported(ctx context.Context, limit int) ([]Event, error) {
 	// outcome, the FAS verdict, and, three minutes after a recorded call
 	// ends, the voice verdict.
 	nowMS := time.Now().UnixMilli()
-	rows, err := s.db.QueryContext(ctx, selectEvents(true)+` WHERE exported = 0
+	rows, err := s.reports.QueryContext(ctx, selectEvents(true)+` WHERE exported = 0
  AND NOT EXISTS (SELECT 1 FROM media_calls mc WHERE mc.call_id = events.call_id AND events.call_id != ''
   AND ((mc.end_ms = 0 AND mc.started_unix > ?) OR (COALESCE(mc.recording, '') != '' AND mc.started_unix + mc.end_ms > ?)))
  ORDER BY id ASC LIMIT ?`, nowMS-int64(4*time.Hour/time.Millisecond), nowMS-180000, limit)
@@ -899,7 +947,7 @@ func (s *SQLite) ScrubRawSIP(ctx context.Context, before time.Time) (int64, erro
 }
 
 func (s *SQLite) Rules(ctx context.Context) ([]lists.Rule, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, kind, subject, value, COALESCE(note, ''), created_at, COALESCE(expires_at, ''), COALESCE(origin, 'local') FROM rules ORDER BY id DESC`)
+	rows, err := s.calls.QueryContext(ctx, `SELECT id, kind, subject, value, COALESCE(note, ''), created_at, COALESCE(expires_at, ''), COALESCE(origin, 'local') FROM rules ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1073,7 +1121,7 @@ WHERE received_unix >= ? AND from_num <> ''`
 	}
 	q += ` GROUP BY from_num ORDER BY COUNT(*) DESC LIMIT ?`
 	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.reports.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1108,7 +1156,7 @@ func (s *SQLite) DeleteRule(ctx context.Context, id int64) error {
 
 func (s *SQLite) KVGet(ctx context.Context, key string) (string, error) {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT v FROM kv WHERE k = ?`, key).Scan(&v)
+	err := s.calls.QueryRowContext(ctx, `SELECT v FROM kv WHERE k = ?`, key).Scan(&v)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -1121,7 +1169,20 @@ func (s *SQLite) KVSet(ctx context.Context, key, value string) error {
 }
 
 func (s *SQLite) Close() error {
+	s.flush()
+	s.closeReaders()
 	return s.db.Close()
+}
+
+func (s *SQLite) closeReaders() {
+	if s.stopCheckpoints != nil {
+		s.stopCheckpoints()
+	}
+	for _, pool := range []*sql.DB{s.calls, s.reports} {
+		if pool != nil {
+			_ = pool.Close()
+		}
+	}
 }
 
 func scanEvents(rows *sql.Rows) ([]Event, error) {
@@ -1272,7 +1333,7 @@ func (s *SQLite) Alerts(ctx context.Context, limit int) ([]Alert, error) {
 // LastAlert is when a key last fired, for cooldowns.
 func (s *SQLite) LastAlert(ctx context.Context, key string) (time.Time, bool, error) {
 	var at int64
-	err := s.db.QueryRowContext(ctx, `SELECT at_unix FROM alerts WHERE key = ? ORDER BY id DESC LIMIT 1`, key).Scan(&at)
+	err := s.calls.QueryRowContext(ctx, `SELECT at_unix FROM alerts WHERE key = ? ORDER BY id DESC LIMIT 1`, key).Scan(&at)
 	if err == sql.ErrNoRows {
 		return time.Time{}, false, nil
 	}
