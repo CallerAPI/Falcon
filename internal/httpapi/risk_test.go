@@ -1,0 +1,151 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/callerapi/falcon/internal/feed"
+	"github.com/callerapi/falcon/internal/risk"
+)
+
+// spoofingCalls is a recording sent from caller IDs next to each person called.
+func spoofingCalls(customer string, n int) []map[string]any {
+	out := make([]map[string]any, 0, n)
+	for i := range n {
+		line := (i * 7919) % 5_000_000
+		to := fmt.Sprintf("+1415%07d", 2_220_000+line)
+		c := map[string]any{"customer": customer, "from": fmt.Sprintf("%s%04d", to[:8], (i*31)%10_000), "to": to, "ended_at": time.Now(), "seconds": 0, "sip_code": 486}
+		switch i % 10 {
+		case 0, 1:
+			c["sip_code"] = 404
+		case 2:
+			c["sip_code"], c["sip_reason"] = 603, "Network Blocked"
+		case 3, 4:
+			c["seconds"] = 3
+		case 5, 6:
+			c["seconds"] = 24
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func TestPostedCallsScoreAndAlertOnce(t *testing.T) {
+	srv, _ := newTestServer(t)
+	sink := withHook(t, srv)
+	good := make([]map[string]any, 0, 1000)
+	for i := range 1000 {
+		good = append(good, map[string]any{"customer": "office", "from": fmt.Sprintf("+1212555%04d", i%40), "to": fmt.Sprintf("+1312%07d", 2_220_000+i*7919%5_000_000), "ended_at": time.Now(), "seconds": i % 300})
+	}
+	for _, body := range [][]map[string]any{spoofingCalls("acme", 2000), good} {
+		if w := do(t, srv, http.MethodPost, "/v1/calls", body); w.Code != http.StatusOK {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	}
+	var got struct {
+		Data []risk.Result `json:"data"`
+	}
+	w := do(t, srv, http.MethodGet, "/v1/risk", nil)
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Data) != 2 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	if a, o := got.Data[0], got.Data[1]; a.Customer != "acme" || a.Level != risk.LevelAct || o.Customer != "office" || o.Level != risk.LevelOK {
+		t.Errorf("%+v", got.Data)
+	}
+	for range 3 {
+		srv.riskAlerts(context.Background(), time.Now())
+	}
+	sent := sink.snapshot()
+	if len(sent) != 1 {
+		t.Fatalf("%d alerts: %v", len(sent), sent)
+	}
+	data := sent[0]["falcon"].(map[string]any)["data"].(map[string]any)
+	if data["kind"] != "customer_risk" || data["customer_id"] != "acme" || data["suggested_action"] != "suspend_outbound_and_review" {
+		t.Errorf("%v", data)
+	}
+	var ov Overview
+	w = do(t, srv, http.MethodGet, "/v1/overview", nil)
+	if err := json.Unmarshal(w.Body.Bytes(), &ov); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, in := range ov.Insights {
+		if in.Key == "customer_risk:acme:" && in.Severity == sevCritical {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("overview: %+v", ov.Insights)
+	}
+}
+
+// Refusals and listed numbers alone are one kind of evidence, so 50 points
+// stay at watch. The review with fewer points below it must still show.
+func TestOverviewShowsAReviewBelowAWatch(t *testing.T) {
+	srv, _ := newTestServer(t)
+	for i := range 1000 {
+		to := 2_220_000 + i*7919%5_000_000
+		srv.Risk.Add(risk.Call{Customer: "refused", From: "+13125550100", To: fmt.Sprintf("+1312%07d", to), Blocked: i%5 == 0, Listed: i%4 == 0, Answered: i%5 > 1, Seconds: 60 + i%300})
+		walk := risk.Call{Customer: "walker", From: "+13125550101", To: fmt.Sprintf("+1415%07d", 2_220_000+i), Answered: i%5 == 0, Seconds: 60 + i%300}
+		if i%20 == 0 {
+			walk.Seconds = 2
+		}
+		srv.Risk.Add(walk)
+	}
+	res := srv.Risk.Results(time.Now())
+	if res[0].Customer != "refused" || res[0].Level != risk.LevelWatch || res[1].Level != risk.LevelReview {
+		t.Fatalf("not the case to test: %+v", res)
+	}
+	var got []string
+	srv.riskInsights(func(in Insight) bool { got = append(got, in.Key); return true })
+	if len(got) != 1 || got[0] != "customer_risk:walker:" {
+		t.Errorf("%v", got)
+	}
+}
+
+// The feed and the trap list hold +1 and ten digits. Switches do not.
+func TestListsKnowTenDigits(t *testing.T) {
+	srv, _ := newTestServer(t)
+	srv.Feed, srv.Cfg.SpamFeed, srv.Cfg.CallerAPIKey = &feed.Spam{}, true, "key"
+	srv.Feed.LoadNumbers([]string{"+12125550100"})
+	if w := do(t, srv, http.MethodPost, "/v1/rules", map[string]any{"kind": "honeypot", "subject": "number", "value": "+12125550177"}); w.Code >= 300 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	for _, n := range []string{"+12125550100", "12125550100", "2125550100"} {
+		if !srv.ListedNumber(n) {
+			t.Errorf("%s is not listed", n)
+		}
+	}
+	if !srv.TrapNumber("2125550177") || srv.ListedNumber("2125550101") || srv.ListedNumber("") {
+		t.Error("trap or clean number")
+	}
+}
+
+func TestPostedCallsRefusesWhatItCanNotRead(t *testing.T) {
+	srv, _ := newTestServer(t)
+	if w := do(t, srv, http.MethodPost, "/v1/calls", map[string]any{"customer": "x"}); w.Code != http.StatusBadRequest {
+		t.Errorf("object: %d", w.Code)
+	}
+	w := do(t, srv, http.MethodPost, "/v1/calls", []map[string]any{
+		{"from": "1", "to": "2", "ended_at": time.Now()},
+		{"customer": "x", "from": "1", "to": "2", "ended_at": time.Now().Add(time.Hour)},
+		{"customer": "x", "from": "1", "to": "2", "ended_at": "1969-12-31T23:00:00Z"},
+		// Yesterday's calls are outside the hour the score looks at.
+		{"customer": "x", "from": "1", "to": "2", "ended_at": time.Now().Add(-risk.Window - time.Minute)},
+		{"customer": "x", "from": "1", "to": "2", "ended_at": time.Now().Add(-risk.Window + 11*time.Minute)},
+		{"customer": "x", "from": "1", "to": "2"},
+	})
+	var got map[string]int
+	_ = json.Unmarshal(w.Body.Bytes(), &got)
+	if got["taken"] != 2 || got["skipped"] != 4 {
+		t.Errorf("%v", got)
+	}
+	// Taken means counted.
+	if res := srv.Risk.Results(time.Now()); len(res) != 1 || res[0].Calls != 2 {
+		t.Errorf("%+v", res)
+	}
+}

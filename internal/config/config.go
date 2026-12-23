@@ -200,6 +200,16 @@ type Config struct {
 	RecordMaxSeconds       int
 	RecordingRetentionDays int
 
+	// PassiveListen turns on the passive listener: the switch or a capture
+	// agent sends a copy of its SIP in HEP3 over UDP, and Falcon scores each
+	// customer from it. No call ever waits for this. PassiveSwitch is the
+	// address of the switch itself, so Falcon can tell a call from a customer
+	// from the leg to a vendor. PassivePeers may send; required off loopback.
+	PassiveListen string
+	PassiveSwitch string
+	PassivePeers  string
+	PassiveKey    string
+
 	// FASMode is off, monitor, or enforce. Monitor records false answer
 	// supervision on bridged calls and alerts. Enforce also holds the
 	// answer until a person speaks. FASHold is how long a silent answer
@@ -373,6 +383,11 @@ func Load() Config {
 		RecordMaxSeconds:       envInt("FALCON_RECORD_MAX_SECONDS", 1800),
 		RecordingRetentionDays: envInt("FALCON_RECORDING_RETENTION_DAYS", 7),
 
+		PassiveListen: env("FALCON_PASSIVE_LISTEN", ""),
+		PassiveSwitch: env("FALCON_PASSIVE_SWITCH", ""),
+		PassivePeers:  env("FALCON_PASSIVE_PEERS", ""),
+		PassiveKey:    env("FALCON_PASSIVE_KEY", ""),
+
 		FASMode:        strings.ToLower(env("FALCON_FAS_MODE", FASMonitor)),
 		FASHold:        envDuration("FALCON_FAS_HOLD", 2*time.Second),
 		FASMaxRingback: envDuration("FALCON_FAS_MAX_RINGBACK", 60*time.Second),
@@ -472,6 +487,14 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("FALCON_SIP_DIRECTION must be auto, inbound, or outbound, got %q", c.SIPDirection)
 	}
+	if c.PassiveListen != "" {
+		if c.PassiveSwitch == "" {
+			return fmt.Errorf("FALCON_PASSIVE_LISTEN needs FALCON_PASSIVE_SWITCH, the address of your switch")
+		}
+		if c.PassivePeers == "" && !addrIsLoopback(c.PassiveListen) {
+			return fmt.Errorf("FALCON_PASSIVE_LISTEN=%s is not loopback. Set FALCON_PASSIVE_PEERS to the addresses that may send", c.PassiveListen)
+		}
+	}
 	if c.BridgeEnabled() {
 		if c.RTPPortMin < 1024 || c.RTPPortMax > 65534 || c.RTPPortMax-c.RTPPortMin < 8 {
 			return fmt.Errorf("FALCON_RTP_PORT_MIN and FALCON_RTP_PORT_MAX must span at least 8 ports between 1024 and 65534")
@@ -567,8 +590,9 @@ func (c Config) Redacted() map[string]any {
 		"bridge": map[string]any{"enabled": c.BridgeEnabled(), "media_ip": c.MediaIP, "rtp_ports": fmt.Sprintf("%d-%d", c.RTPPortMin, c.RTPPortMax),
 			"max_calls": c.BridgeMaxCalls, "max_duration": c.BridgeMaxDuration.String(), "rtp_timeout": c.RTPTimeout.String(),
 			"fanout_every": c.BridgeFanoutEvery, "clean_every": c.BridgeCleanEvery, "carry": c.BridgeCarry, "direction": c.SIPDirection, "recordings": c.RecordingsPath(), "record_max_seconds": c.RecordMaxSeconds},
-		"fas": map[string]any{"mode": c.FASMode, "hold": c.FASHold.String(), "max_ringback": c.FASMaxRingback.String()},
-		"fcc": map[string]any{"enabled": c.FCC, "mode": c.FCCMode, "refresh": c.FCCRefresh.String(), "file": c.FCCFile},
+		"passive": map[string]any{"listen": c.PassiveListen, "switch": c.PassiveSwitch, "peers": c.PassivePeers, "key": set(c.PassiveKey)},
+		"fas":     map[string]any{"mode": c.FASMode, "hold": c.FASHold.String(), "max_ringback": c.FASMaxRingback.String()},
+		"fcc":     map[string]any{"enabled": c.FCC, "mode": c.FCCMode, "refresh": c.FCCRefresh.String(), "file": c.FCCFile},
 	}
 }
 

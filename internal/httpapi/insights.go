@@ -107,6 +107,7 @@ func (s *Server) insights(ctx context.Context, from, to time.Time, ov Overview) 
 
 	s.tracebackInsights(ctx, add)
 	s.fccInsights(ctx, from, to, denied, add)
+	s.riskInsights(add)
 	s.spoofInsights(ctx, from, to, add)
 	s.voiceInsights(ctx, from, to, denied, add)
 	s.fasInsights(ctx, from, to, add)

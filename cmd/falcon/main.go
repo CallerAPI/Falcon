@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"github.com/callerapi/falcon/internal/identity"
 	"github.com/callerapi/falcon/internal/ipintel"
 	"github.com/callerapi/falcon/internal/numbercheck"
+	"github.com/callerapi/falcon/internal/passive"
 	"github.com/callerapi/falcon/internal/reputation"
 	"github.com/callerapi/falcon/internal/score"
 	"github.com/callerapi/falcon/internal/shaken"
@@ -45,6 +47,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "demo" {
 		if err := demo.Main(os.Args[2:]); err != nil {
 			log.Fatalf("falcon demo: %v", err)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "cdr" {
+		if err := cdrMain(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "falcon cdr: %v\n", err)
+			os.Exit(1)
 		}
 		return
 	}
@@ -256,6 +265,10 @@ func main() {
 		InstallID: installID,
 	}}
 	go api.Alerts.Run(ctx)
+	go api.WatchRisk(ctx, time.Minute)
+	if cfg.PassiveListen != "" {
+		startPassive(ctx, cfg, api)
+	}
 	if cfg.FCC {
 		api.Compliance = newAutopilot(cfg, db, api, installKey)
 		go api.Compliance.Run(ctx)
@@ -328,6 +341,27 @@ func main() {
 	case <-sipDone:
 	case <-time.After(10 * time.Second):
 	}
+}
+
+// startPassive listens for copies of the switch's SIP. It never answers.
+func startPassive(ctx context.Context, cfg config.Config, api *httpapi.Server) {
+	sw, err := passive.ParseSwitch(cfg.PassiveSwitch)
+	if err != nil {
+		log.Fatalf("falcon passive: FALCON_PASSIVE_SWITCH: %v", err)
+	}
+	peers, err := passive.ParseSwitch(cfg.PassivePeers)
+	if err != nil {
+		log.Fatalf("falcon passive: FALCON_PASSIVE_PEERS: %v", err)
+	}
+	t := passive.NewTracker(sw, api.Risk.Add)
+	t.Listed, t.Trap = api.ListedNumber, api.TrapNumber
+	api.Passive = &passive.Listener{Addr: cfg.PassiveListen, Peers: peers, Key: cfg.PassiveKey, Tracker: t}
+	go func() {
+		log.Printf("falcon passive: listening for HEP3 on %s, switch %s. Calls never wait for this.", cfg.PassiveListen, cfg.PassiveSwitch)
+		if err := api.Passive.Serve(ctx); err != nil {
+			log.Fatalf("falcon passive: %v", err)
+		}
+	}()
 }
 
 // startSIP binds the SIP listener: a redirect server, or the bridge that

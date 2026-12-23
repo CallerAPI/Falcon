@@ -303,9 +303,147 @@ The webhook payload a platform can act on without parsing prose:
 ```
 
 `kind` is one of `outbound_spoof`, `customer_reject_rate`,
-`repeat_recording`, `voice_scam`. The platform unassigns the DID or
+`repeat_recording`, `voice_scam`, `customer_risk`. The platform unassigns the DID or
 suspends outbound for the account and opens a case; Falcon has already
 kept the evidence.
+
+## Score your customers with no call delay
+
+A carrier does not lose its routes over one bad number. It loses them over one
+bad customer. Falcon scores every customer from 0 to 100 over the last hour,
+with the reasons in plain words, and it does that from copies. The switch
+never waits for an answer from Falcon, and a stopped Falcon changes nothing.
+
+Pick one of three ways to give Falcon the calls:
+
+1. **A file.** `falcon cdr calls.csv` reads call records, prints the customers
+   worst first, and ends. It opens no connection. Start here: it needs no
+   change on the switch.
+2. **Finished calls over HTTP.** Post them in batches to `POST /v1/calls`.
+3. **A copy of the SIP.** The switch, or a capture agent on a mirror port,
+   sends HEP version 3 to Falcon over UDP. This one sees the most.
+
+```
+falcon cdr -map customer=Account -map seconds=Billed calls.csv
+
+SCORE  ACTION    CUSTOMER                                CALLS ANSWERED   CALLERS
+100    act       Redline Telecom                         27119      56%      4418
+       Judged on the 2600 of 27119 calls that show a caller ID next to the called number:
+       100% of calls show a caller ID from the same exchange as the person called, and almost none become a conversation
+       about 2600 caller IDs for 2600 calls, and answered calls last 14 seconds on average
+       20% of the called numbers do not exist
+       56% of answered calls end within 6 seconds
+       100% of the longer calls last about 27 seconds, like a recording
+       5.1% of calls were refused by another network's spam analytics
+```
+
+Falcon knows the usual headings. Name any other with `-map`. The fields are
+`customer`, `from`, `to`, `start`, `seconds`, `code`, `reason`, and `origid`.
+Export the failed attempts too. Without them Falcon can not see the called
+numbers that do not exist or the calls that other networks refused. When a
+file has a billed length and a whole length, Falcon reads the billed one. Ten
+digits with no plus are read as a North American number.
+
+A batch of finished calls is a JSON array, up to 16 MB. `customer` and `to`
+are required. `seconds` is the time after the answer, 0 for a failed call:
+
+```
+curl -X POST -H 'X-Falcon-Token: ...' -H 'Content-Type: application/json' \
+  http://127.0.0.1:8090/v1/calls -d '[
+  {"customer": "acme", "from": "+16465550100", "to": "+14155550123",
+   "ended_at": "2026-12-22T10:00:00Z", "seconds": 0,
+   "sip_code": 603, "sip_reason": "Network Blocked", "origid": ""}]'
+```
+
+The answer counts the calls as `taken` and `skipped`. The score looks at the
+last hour in steps of ten minutes, so a call that ended more than 50 minutes
+ago can be skipped. Score older calls with `falcon cdr`.
+
+For a copy of the SIP:
+
+```
+FALCON_PASSIVE_LISTEN=10.0.0.5:9060
+FALCON_PASSIVE_SWITCH=198.51.100.1      # the switch, one or more addresses
+FALCON_PASSIVE_PEERS=10.0.0.1           # who may send the copy
+```
+
+On Kamailio the copy is its own `siptrace` module, loaded after `tm`:
+
+```
+modparam("siptrace", "duplicate_uri", "sip:10.0.0.5:9060")
+modparam("siptrace", "hep_mode_on", 1)
+modparam("siptrace", "hep_version", 3)
+modparam("siptrace", "trace_to_database", 0)
+modparam("siptrace", "trace_on", 1)
+modparam("siptrace", "trace_mode", 1)
+```
+
+What the copy costs depends on who makes it. A capture agent on a mirror port
+costs the switch nothing. Kamailio makes the copy itself, and in our test at
+200 calls a second that added about 1 ms to the median call setup, with
+Falcon running or stopped. One CPU core of Falcon kept up with 4,000 calls a
+second. The Linux default for the receive buffer is small, and at that rate a
+few packets in a thousand were lost, up to 2 in 100 in one run. Raise it on
+the Falcon host:
+
+```
+sysctl -w net.core.rmem_max=16777216
+```
+
+In a copy of the SIP a customer is the address the call came from. When
+customers share an address, or one customer has many, post the finished calls
+with a name. When a customer is a carrier itself, a signed call also counts for
+its STIR/SHAKEN `origid`, so one bad customer of your customer has its own
+score. Falcon follows about 5,000 customers and origids at a time. Past that,
+the ones with the fewest calls make room.
+
+**What the score looks at.** Four kinds of evidence, each with a limit, so no
+single habit makes a customer bad:
+
+| Kind | Signals |
+| --- | --- |
+| Identity | Caller IDs next to the called number, caller IDs that can not exist, many caller IDs nobody talks to |
+| Dialing | Called numbers that do not exist, numbers called in sequence, your trap numbers |
+| Reaction | Answered calls of 6 seconds or less, calls that all last the same time, few answers |
+| Evidence | Refusals by other networks, caller IDs on the spam list or your deny rules |
+
+The refusals matter most. Since 25 March 2026 a US network that blocks a call
+on analytics must answer SIP 603 `Network Blocked`, and every network on the
+way back must pass it on (47 CFR 64.1200(k)(9)). Falcon counts them per
+customer. You see what the large carriers think of each customer before a
+traceback arrives.
+
+| Score | Level | Do |
+| --- | --- | --- |
+| 70 and up | `act` | Limit or stop the customer, then review |
+| 45 to 69 | `review` | Look at it today |
+| 25 to 44 | `watch` | Look at it this week |
+
+A big customer can hide a small campaign, so calls next to the called number,
+calls to numbers next to each other, and calls from listed numbers are also
+scored on their own.
+The customer gets the score of its worst part.
+
+`act` and `review` need at least two kinds of evidence. They fire the
+`customer_risk` webhook and show on the Overview. Falcon never blocks a
+customer from this score. A customer needs 200 calls in the hour to get one.
+
+**Limits.** A careful caller with few calls and a real number looks like a
+small office, and rented numbers mixed into a lot of good traffic look like a
+phone company. Only outside evidence finds those: the spam list, refusals, or
+an `origid`. Every address that sends you calls gets a score, also a carrier
+that delivers calls to your numbers. Calls that reach a block of numbers in no
+order got no points for numbers in sequence in our tests, but many short calls
+can still bring that carrier to `watch` or `review`. A dialer that shuffles its
+list gets no points for the sequence either. One that walks a hundred ranges
+at once can lose some or all of them, and so can one that makes 20,000 calls
+an hour in one range when you post finished calls, because those carry no
+start time. A company that alerts all its own desk phones in order can show
+`review`. The levels were set on simulated traffic, so compare the first
+report with the customers you already know.
+Scores stay in memory on this host and are not part of telemetry.
+
+`GET /v1/risk` returns every customer, its reasons, and its busiest caller IDs.
 
 ## Discovering new spam numbers
 

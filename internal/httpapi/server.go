@@ -24,7 +24,9 @@ import (
 	"github.com/callerapi/falcon/internal/ipintel"
 	"github.com/callerapi/falcon/internal/lists"
 	"github.com/callerapi/falcon/internal/numbercheck"
+	"github.com/callerapi/falcon/internal/passive"
 	"github.com/callerapi/falcon/internal/reputation"
+	"github.com/callerapi/falcon/internal/risk"
 	"github.com/callerapi/falcon/internal/score"
 	"github.com/callerapi/falcon/internal/shaken"
 	"github.com/callerapi/falcon/internal/store"
@@ -68,6 +70,10 @@ type Server struct {
 	// NumberCheck keeps the operator's own numbers on CallerAPI and
 	// rechecks them. Nil without a CallerAPI key.
 	NumberCheck *numbercheck.Client
+	// Risk scores the operator's customers from copies of their calls.
+	// Passive is the listener that feeds it; nil when it is off.
+	Risk    *risk.Engine
+	Passive *passive.Listener
 	// Media is the SIP bridge. Nil unless FALCON_SIP_MODE is bridge.
 	Media MediaBridge
 	// Release is the last public-version comparison.
@@ -105,6 +111,9 @@ type Server struct {
 func (s *Server) Init(ctx context.Context) error {
 	s.hub = newHub()
 	s.metrics = newMetrics()
+	if s.Risk == nil {
+		s.Risk = risk.New()
+	}
 	if s.StartedAt.IsZero() {
 		s.StartedAt = time.Now().UTC()
 	}
@@ -190,6 +199,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/voice/transcript", s.withAuth(s.handleVoiceTranscript))
 	mux.HandleFunc("/v1/customers", s.withAuth(s.handleCustomers))
 	mux.HandleFunc("/v1/customers/", s.withAuth(s.handleCustomer))
+	mux.HandleFunc("/v1/risk", s.withAuth(s.handleRisk))
+	mux.HandleFunc("/v1/calls", s.withAuth(s.handleCalls))
 
 	if s.Web != nil {
 		fileServer := http.FileServer(http.FS(s.Web))

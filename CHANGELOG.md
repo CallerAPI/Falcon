@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+Added
+
+- A score per customer, with reasons, from copies of the calls. No call waits
+  for it. `falcon cdr FILE` scores a file of call records and ends.
+  `POST /v1/calls` takes finished calls. `FALCON_PASSIVE_LISTEN` takes a copy
+  of the SIP in HEP version 3. `GET /v1/risk` lists the customers, and the
+  `customer_risk` webhook fires when one needs a person. Refusals by other
+  networks (SIP 603 Network Blocked, 607, 608) count per customer.
+
 Security
 
 - Falcon builds with Go 1.26.10. Its `crypto/x509` rejects certificate

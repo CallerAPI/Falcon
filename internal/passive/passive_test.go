@@ -1,0 +1,280 @@
+package passive
+
+import (
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/callerapi/falcon/internal/risk"
+)
+
+var (
+	customer = netip.MustParseAddr("203.0.113.7")
+	sw       = netip.MustParseAddr("198.51.100.1")
+	vendor   = netip.MustParseAddr("192.0.2.9")
+	t0       = time.Unix(1_797_900_000, 0)
+)
+
+const (
+	caller = "+1646555" + "0100"
+	callee = "+1415555" + "0123"
+)
+
+func hep(src, dst netip.Addr, sip string) []byte {
+	chunk := func(b []byte, kind uint16, v []byte) []byte {
+		b = binary.BigEndian.AppendUint16(b, 0)
+		b = binary.BigEndian.AppendUint16(b, kind)
+		b = binary.BigEndian.AppendUint16(b, uint16(len(v)+6))
+		return append(b, v...)
+	}
+	b := []byte("HEP3\x00\x00")
+	b = chunk(b, chunkSrc4, src.AsSlice())
+	b = chunk(b, chunkDst4, dst.AsSlice())
+	b = chunk(b, chunkProto, []byte{protoSIP})
+	b = chunk(b, chunkPayload, []byte(sip))
+	binary.BigEndian.PutUint16(b[4:], uint16(len(b)))
+	return b
+}
+
+func msg(start, id, cseq, extra string) string {
+	tag := ""
+	if start[:3] == "SIP" || start[:3] == "BYE" {
+		tag = ";tag=b"
+	}
+	return fmt.Sprintf("%s\r\nVia: SIP/2.0/UDP x\r\nf: \"A <b>\" <sip:%s@h>;tag=a\r\nTo: <sip:%s@h>%s\r\nCall-ID: %s\r\nCSeq: 1 %s\r\n%s\r\n", start, caller, callee, tag, id, cseq, extra)
+}
+
+type step struct {
+	src, dst netip.Addr
+	after    time.Duration
+	sip      string
+}
+
+func packet(t testing.TB, src, dst netip.Addr, at time.Time, sip string) Packet {
+	t.Helper()
+	p, err := DecodeHEP(hep(src, dst, sip))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.At = at
+	return p
+}
+
+func play(t *testing.T, steps ...step) []risk.Call {
+	t.Helper()
+	var got []risk.Call
+	tr := NewTracker([]netip.Prefix{netip.PrefixFrom(sw, 32)}, func(c risk.Call) { got = append(got, c) })
+	for _, s := range steps {
+		tr.Handle(packet(t, s.src, s.dst, t0.Add(s.after), s.sip))
+	}
+	if n := tr.Open(); n != 0 {
+		t.Errorf("%d calls left open", n)
+	}
+	for i := range tr.shard {
+		if n := len(tr.shard[i].byPair); n != 0 {
+			t.Errorf("%d pairs left", n)
+		}
+	}
+	return got
+}
+
+const invite = "INVITE sip:x@h SIP/2.0"
+
+func TestAnsweredCallWithCredentials(t *testing.T) {
+	got := play(t,
+		step{customer, sw, 0, msg(invite, "1", "INVITE", "")},
+		step{sw, customer, 1, msg("SIP/2.0 407 Proxy Authentication Required", "1", "INVITE", "")},
+		step{customer, sw, 2, msg(invite, "1", "INVITE", "")},
+		step{sw, vendor, 3, msg(invite, "v1", "INVITE", "")},
+		step{vendor, sw, 4, msg("SIP/2.0 200 OK", "v1", "INVITE", "")},
+		step{sw, customer, 2 * time.Second, msg("SIP/2.0 200 OK", "1", "INVITE", "")},
+		step{customer, sw, 7 * time.Second, msg("BYE sip:x@h SIP/2.0", "1", "BYE", "")},
+		step{sw, customer, 7 * time.Second, msg("SIP/2.0 200 OK", "1", "BYE", "")},
+	)
+	if len(got) != 1 {
+		t.Fatalf("%d calls", len(got))
+	}
+	c := got[0]
+	if !c.Answered || c.Seconds != 5 || c.Customer != customer.String() || c.From != caller || c.To != callee || !c.Start.Equal(t0) || !c.At.Equal(t0.Add(7*time.Second)) {
+		t.Errorf("%+v", c)
+	}
+}
+
+// The vendor says 603 Network Blocked, and the switch tells the customer 503.
+// The reason must survive, on a B2BUA and on a proxy that keeps the Call-ID.
+func TestVendorRefusalReachesTheCustomersCall(t *testing.T) {
+	for _, leg := range []string{"new-id", "1"} {
+		for _, refusal := range []string{"SIP/2.0 603 Network Blocked", "SIP/2.0 608 Rejected"} {
+			got := play(t,
+				step{customer, sw, 0, msg(invite, "1", "INVITE", "")},
+				step{sw, vendor, 1, msg(invite, leg, "INVITE", "")},
+				step{vendor, sw, 2, msg(refusal, leg, "INVITE", "")},
+				step{sw, customer, 3, msg("SIP/2.0 503 Service Unavailable", "1", "INVITE", "")},
+			)
+			if len(got) != 1 || !got[0].Blocked || got[0].Answered {
+				t.Errorf("%s on leg %s: %+v", refusal, leg, got)
+			}
+		}
+	}
+}
+
+func TestWhatARefusalMeans(t *testing.T) {
+	for _, c := range []struct {
+		line, extra         string
+		blocked, unassigned bool
+	}{
+		{"SIP/2.0 603 Decline", "", false, false},
+		{"SIP/2.0 603 Decline", "Reason: SIP;cause=603;text=\"v=analytics1;url=https://x\";location=RLN\r\n", true, false},
+		{"SIP/2.0 404 Not Found", "", false, true},
+		{"SIP/2.0 486 Busy Here", "", false, false},
+	} {
+		got := play(t, step{customer, sw, 0, msg(invite, "1", "INVITE", "")}, step{sw, customer, 1, msg(c.line, "1", "INVITE", c.extra)})
+		if len(got) != 1 || got[0].Blocked != c.blocked || got[0].Unassigned != c.unassigned {
+			t.Errorf("%s %s: %+v", c.line, c.extra, got)
+		}
+	}
+}
+
+// The customer writes its own INVITE, so a name in it proves nothing.
+func TestOrigidCountsAndACustomerCanNotNameItself(t *testing.T) {
+	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"attest":"A","origid":"de305d54-75b4","iat":1}`))
+	got := play(t,
+		step{customer, sw, 0, msg(invite, "1", "INVITE", "X-Falcon-Customer: acme\r\nIdentity: e30."+claims+".sig;info=<https://x>;alg=ES256\r\n")},
+		step{customer, sw, 1, msg("CANCEL sip:x@h SIP/2.0", "1", "CANCEL", "")},
+	)
+	if len(got) != 1 || got[0].Origin != "de305d54-75b4" || got[0].Customer != customer.String() {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestLostByeIsClosedBySweep(t *testing.T) {
+	var got []risk.Call
+	tr := NewTracker([]netip.Prefix{netip.PrefixFrom(sw, 32)}, func(c risk.Call) { got = append(got, c) })
+	tr.Handle(packet(t, customer, sw, t0, msg(invite, "1", "INVITE", "")))
+	tr.Sweep(t0.Add(time.Minute))
+	if len(got) != 0 {
+		t.Fatal("closed too early")
+	}
+	tr.Sweep(t0.Add(ringMax + time.Second))
+	if len(got) != 1 || got[0].Answered || tr.Open() != 0 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// Copies get lost. The answer to the BYE ends the call as well, or it would
+// stay open for four hours and then count as four hours of talk.
+func TestLostByeEndsWithItsAnswer(t *testing.T) {
+	got := play(t,
+		step{customer, sw, 0, msg(invite, "1", "INVITE", "")},
+		step{sw, customer, time.Second, msg("SIP/2.0 200 OK", "1", "INVITE", "")},
+		step{sw, customer, 21 * time.Second, msg("SIP/2.0 200 OK", "1", "BYE", "")},
+	)
+	if len(got) != 1 || !got[0].Answered || got[0].Seconds != 20 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// A fax offer or a hold is a re-INVITE inside the call. When it is refused
+// the call goes on, so it must not end the record after a few seconds.
+func TestRefusedReInviteDoesNotEndTheCall(t *testing.T) {
+	reinvite := strings.Replace(msg(invite, "1", "INVITE", ""), "@h>\r\nCall-ID", "@h>;tag=b\r\nCall-ID", 1)
+	for name, refusal := range map[string][]step{
+		"from the far end":  {{sw, customer, 5 * time.Second, reinvite}, {customer, sw, 5 * time.Second, msg("SIP/2.0 488 Not Acceptable Here", "1", "INVITE", "")}},
+		"from the customer": {{customer, sw, 5 * time.Second, reinvite}, {sw, customer, 5 * time.Second, msg("SIP/2.0 491 Request Pending", "1", "INVITE", "")}},
+	} {
+		steps := append([]step{
+			{customer, sw, 0, msg(invite, "1", "INVITE", "")},
+			{sw, customer, 2 * time.Second, msg("SIP/2.0 200 OK", "1", "INVITE", "")},
+		}, refusal...)
+		steps = append(steps, step{customer, sw, 62 * time.Second, msg("BYE sip:x@h SIP/2.0", "1", "BYE", "")})
+		if got := play(t, steps...); len(got) != 1 || !got[0].Answered || got[0].Seconds != 60 {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// 422 asks for a longer session timer. The phone sends the INVITE again with
+// the same Call-ID, like after 407, and that is one call.
+func TestSessionTimerAnswerIsNotAFailedCall(t *testing.T) {
+	got := play(t,
+		step{customer, sw, 0, msg(invite, "1", "INVITE", "")},
+		step{sw, customer, 0, msg("SIP/2.0 422 Session Interval Too Small", "1", "INVITE", "")},
+		step{customer, sw, time.Second, msg(invite, "1", "INVITE", "")},
+		step{sw, customer, 2 * time.Second, msg("SIP/2.0 200 OK", "1", "INVITE", "")},
+		step{customer, sw, 12 * time.Second, msg("BYE sip:x@h SIP/2.0", "1", "BYE", "")},
+	)
+	if len(got) != 1 || !got[0].Answered || got[0].Seconds != 10 {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestListenerUsesItsOwnClockAndPeers(t *testing.T) {
+	var got []risk.Call
+	tr := NewTracker([]netip.Prefix{netip.PrefixFrom(sw, 32)}, func(c risk.Call) { got = append(got, c) })
+	l := Listener{Peers: []netip.Prefix{netip.PrefixFrom(sw, 32)}, Key: "k", Tracker: tr}
+	long := strings.ReplaceAll(msg(invite, "1", "INVITE", ""), caller, strings.Repeat("9", 20_000))
+	withKey := func(sip string) []byte {
+		// Chunk 9 carries a stale 1999 timestamp; Falcon must ignore it.
+		b := append(hep(customer, sw, sip), 0, 0, 0, 9, 0, 10, 0x38, 0, 0, 0, 0, 0, 0, chunkKey, 0, 7, 'k')
+		binary.BigEndian.PutUint16(b[4:], uint16(len(b)))
+		return b
+	}
+	l.handle(withKey(long), vendor)         // not a peer
+	l.handle(hep(customer, sw, long), sw)   // no key
+	l.handle([]byte("OPTIONS sip:x@h"), sw) // not HEP
+	if s := l.Stats(); s["refused"] != 2 || s["not_sip"] != 1 || s["open_calls"] != 0 {
+		t.Fatalf("%v", s)
+	}
+	l.handle(withKey(long), sw)
+	l.handle(withKey(msg("CANCEL sip:x@h SIP/2.0", "1", "CANCEL", "")), sw)
+	if len(got) != 1 || time.Since(got[0].At) > time.Minute || len(got[0].From) != 32 {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestAListWithNoAddressIsRefused(t *testing.T) {
+	for _, s := range []string{",", " , ", "198.51.100.1,nonsense"} {
+		if ps, err := ParseSwitch(s); err == nil {
+			t.Errorf("%q gave %v", s, ps)
+		}
+	}
+	if ps, err := ParseSwitch("198.51.100.1, 2001:db8::/32"); err != nil || len(ps) != 2 {
+		t.Errorf("%v %v", ps, err)
+	}
+}
+
+func FuzzHandle(f *testing.F) {
+	f.Add(hep(customer, sw, msg(invite, "1", "INVITE", "Identity: a.b.c\r\n")))
+	f.Add([]byte("HEP3\x00\x0c\x00\x00\x00\x0f\x00\x06"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if p, err := DecodeHEP(b); err == nil {
+			NewTracker([]netip.Prefix{netip.PrefixFrom(sw, 32)}, func(risk.Call) {}).Handle(p)
+		}
+	})
+}
+
+// One call as a switch in the middle copies it: both legs, 14 messages.
+func BenchmarkCall(b *testing.B) {
+	e := risk.New()
+	tr := NewTracker([]netip.Prefix{netip.PrefixFrom(sw, 32)}, e.Add)
+	now := time.Now()
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		a, v := fmt.Sprintf("a%d", i), fmt.Sprintf("v%d", i)
+		for _, s := range []step{
+			{customer, sw, 0, msg(invite, a, "INVITE", "")}, {sw, customer, 0, msg("SIP/2.0 100 Trying", a, "INVITE", "")},
+			{sw, vendor, 0, msg(invite, v, "INVITE", "")}, {vendor, sw, 0, msg("SIP/2.0 100 Trying", v, "INVITE", "")},
+			{vendor, sw, 0, msg("SIP/2.0 180 Ringing", v, "INVITE", "")}, {sw, customer, 0, msg("SIP/2.0 180 Ringing", a, "INVITE", "")},
+			{vendor, sw, 0, msg("SIP/2.0 200 OK", v, "INVITE", "")}, {sw, customer, 0, msg("SIP/2.0 200 OK", a, "INVITE", "")},
+			{customer, sw, 0, msg("ACK sip:x@h SIP/2.0", a, "ACK", "")}, {sw, vendor, 0, msg("ACK sip:x@h SIP/2.0", v, "ACK", "")},
+			{customer, sw, 9, msg("BYE sip:x@h SIP/2.0", a, "BYE", "")}, {sw, vendor, 9, msg("BYE sip:x@h SIP/2.0", v, "BYE", "")},
+			{vendor, sw, 9, msg("SIP/2.0 200 OK", v, "BYE", "")}, {sw, customer, 9, msg("SIP/2.0 200 OK", a, "BYE", "")},
+		} {
+			tr.Handle(packet(b, s.src, s.dst, now, s.sip))
+		}
+	}
+}
