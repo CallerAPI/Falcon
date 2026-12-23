@@ -132,6 +132,14 @@ Fixed
   connection on any framing error. When a switch sends many calls on one
   TCP connection, such an error can drop the calls in flight on it.
 
+- The call bridge ends both sides of a call whose far end hangs up right
+  after it answers. Before, Falcon could stop with a nil pointer error and
+  drop every call it carried. When the far end had rung first, Falcon kept
+  running, but the caller stayed up for 32 seconds with nobody on the
+  line. Upgrade if you run `FALCON_SIP_MODE=bridge`.
+- A stop of Falcon after it received a far end's answer and before it sent
+  its ACK no longer leaves that far end up.
+
 - Restart cleanup waits for the SIP socket. In 0.9.43 it sent its BYEs
   before sipgo served the socket, so sipgo tried to bind port 5060 again
   and every BYE failed. A saved call now stays until the switch confirms

@@ -260,7 +260,6 @@ func (c *call) run() {
 	c.relay.SetCodecs(media.SideA, c.aOffer.Codecs)
 	_ = c.relay.SetRemote(media.SideA, c.aOffer.Addr, c.aOffer.Port)
 	c.relay.Start()
-	s.register(c, c.id)
 
 	c.row = store.MediaCall{CallID: c.id, Carry: c.reason, StartedAt: c.started}
 	if c.route != nil {
@@ -270,10 +269,10 @@ func (c *call) run() {
 		c.row.From = f.Address.User
 	}
 	c.row.To = c.aReq.Recipient.User
+	s.register(c, c.id)
 
 	bReq, err := c.buildB()
 	if err != nil {
-		c.status = 483
 		c.finalA(483, nil)
 		c.teardown(endFailed)
 		return
@@ -303,14 +302,14 @@ func (c *call) run() {
 		stopWait()
 		s.clearPending(key)
 		log.Printf("falcon bridge: outbound leg for %s: %v", c.id, err)
-		c.status = s.cfg.PassStatus
 		c.finalA(s.cfg.PassStatus, map[string]string{"X-Falcon-Bridge": "outbound-failed"})
 		c.teardown(endFailed)
 		return
 	}
-	c.b = b
-	c.bID = callIDOf(bReq)
+	c.mu.Lock()
+	c.b, c.bID = b, callIDOf(bReq)
 	c.row.LegBCallID = c.bID
+	c.mu.Unlock()
 	s.register(c, c.bID)
 
 	callerGone := make(chan struct{})
@@ -338,7 +337,9 @@ func (c *call) run() {
 			_ = b.Ack(s.base())
 			c.hangupB()
 		}
+		c.mu.Lock()
 		c.status = 487
+		c.mu.Unlock()
 		c.teardown(endCaller)
 		return
 	case <-c.done:
@@ -369,7 +370,6 @@ func (c *call) run() {
 				log.Printf("falcon bridge: the switch refused Falcon's outbound leg with %d. Add %s as a customer with IP authentication.", dr.Res.StatusCode, c.host)
 			}
 		}
-		c.status = status
 		c.finalA(status, nil)
 		c.teardown(endFailed)
 		return
@@ -522,6 +522,8 @@ func (c *call) connect() {
 	c.mu.Lock()
 	if c.finalSent {
 		c.mu.Unlock()
+		// The call ended before Falcon's ACK, too early for a BYE.
+		c.hangupB()
 		return
 	}
 	c.finalSent, c.connected, c.connectAt, c.status = true, true, time.Now(), 200
@@ -579,7 +581,9 @@ func (c *call) hold() {
 			return
 		case <-c.a.Context().Done():
 			c.hangupB()
+			c.mu.Lock()
 			c.status = 487
+			c.mu.Unlock()
 			c.teardown(endCaller)
 			return
 		case <-c.b.Context().Done():
@@ -587,6 +591,7 @@ func (c *call) hold() {
 			c.teardown(endCallee)
 			return
 		case <-c.done:
+			c.hangupB()
 			return
 		}
 	}
@@ -697,43 +702,46 @@ func (c *call) bye(req *sip.Request, tx sip.ServerTransaction) {
 			_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
 			return
 		}
-		c.mu.Lock()
-		connected := c.connected
-		c.mu.Unlock()
-		if connected {
-			c.hangupA()
-		} else {
-			c.finalA(480, nil)
-		}
+		c.finalA(480, nil)
+		c.hangupA()
 		c.teardown(endCallee)
 	}
 }
 
 // hangup ends both legs: timeout, length limit, shutdown, or a failed ACK.
 func (c *call) hangup(why string) {
-	c.mu.Lock()
-	connected := c.connected
-	c.mu.Unlock()
+	c.finalA(503, nil)
 	c.hangupB()
-	if connected {
-		c.hangupA()
-	} else {
-		c.finalA(503, nil)
-	}
+	c.hangupA()
 	c.teardown(why)
 }
 
+// hangupA hangs up a caller that connect answered. Call finalA first: it
+// fails a caller with no final answer yet, and connect then sends none.
 func (c *call) hangupA() {
-	if c.a == nil {
+	c.mu.Lock()
+	connected := c.connected
+	c.mu.Unlock()
+	if !connected {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// The 200 may still be on its way out. Bye panics on a dialog with no
+	// response, and sends nothing on one that only rang.
+	states := c.a.StateRead()
+	if c.a.LoadState() < sip.DialogStateEstablished {
+		select {
+		case <-states:
+		case <-ctx.Done():
+			return
+		}
+	}
 	_ = c.a.Bye(ctx)
 }
 
 func (c *call) hangupB() {
-	if c.b == nil || !c.isAnswered() {
+	if !c.isAnswered() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -750,7 +758,7 @@ func (c *call) teardown(why string) {
 		if c.endedBy == "" {
 			c.endedBy = why
 		}
-		stopRing := c.stopRing
+		stopRing, bID := c.stopRing, c.bID
 		c.mu.Unlock()
 		close(c.done)
 		// A far end that still rings gets a CANCEL.
@@ -762,7 +770,7 @@ func (c *call) teardown(why string) {
 		}
 		c.s.ports.Release(c.sockA)
 		c.s.ports.Release(c.sockB)
-		c.s.unregister(c.id, c.bID)
+		c.s.unregister(c.id, bID)
 		c.s.active.Add(-1)
 		go c.finish()
 	})
@@ -979,7 +987,7 @@ func (s *Server) onReinvite(req *sip.Request, tx sip.ServerTransaction) {
 
 func (c *call) refresh(req *sip.Request, tx sip.ServerTransaction) {
 	side, sdp := media.SideA, c.currentSDP(media.SideA)
-	if callIDOf(req) == c.bID {
+	if callIDOf(req) != c.id {
 		side, sdp = media.SideB, c.currentSDP(media.SideB)
 		if c.b != nil {
 			_ = c.b.ReadRequest(req, tx)

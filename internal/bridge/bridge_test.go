@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -510,6 +511,133 @@ func TestBridgeHangsUpTheCallerWhenTheFarEndLeaves(t *testing.T) {
 		t.Fatal("the caller was left up after the far end hung up")
 	}
 	waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(callIDOf(dlgA.InviteRequest)).EndedBy == endCallee })
+}
+
+// A far end may hang up right after its answer, while Falcon still answers
+// the caller. Falcon must keep running and end both legs, also when the far
+// end rang first.
+func TestFarEndHangsUpRightAfterItsAnswer(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	var calls atomic.Int32
+	farEnd := make(chan error, 1)
+	h.sw.onB = func(in *inbound) {
+		if calls.Add(1)%2 == 0 {
+			_ = in.dlg.Respond(180, "Ringing", nil)
+		}
+		// Returns once Falcon has sent its ACK.
+		_ = in.dlg.RespondSDP(sdpFor(30002))
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		farEnd <- in.dlg.Bye(ctx)
+	}
+	for i := range 30 {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		dlgA, codes, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
+		var dr *sipgo.ErrDialogResponse
+		if err == nil {
+			_ = dlgA.Ack(ctx)
+			h.wantBye(dlgA.InviteRequest)
+		} else if !errors.As(err, &dr) {
+			t.Fatalf("call %d: the caller got no final answer: %v (codes %v)", i, err, codes)
+		}
+		if err := <-farEnd; err != nil {
+			t.Fatalf("call %d: far end bye: %v", i, err)
+		}
+		callID := callIDOf((<-h.sw.legBs).req)
+		waitFor(t, "call forgotten", 3*time.Second, func() bool { return h.br.lookup(callID) == nil })
+		cancel()
+	}
+	waitFor(t, "no live row", 3*time.Second, func() bool {
+		rows, err := h.db.LiveCalls(context.Background())
+		return err == nil && len(rows) == 0
+	})
+	if h.br.Active() != 0 {
+		t.Fatalf("active calls %d", h.br.Active())
+	}
+}
+
+// connect marks the caller answered before the 200 is in its dialog. A
+// hangup in between must wait for the 200, and then send the BYE.
+func TestHangupWaitsForTheAnswerToTheCaller(t *testing.T) {
+	for _, ring := range []bool{false, true} {
+		h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+		h.sw.onB = func(in *inbound) { <-in.dlg.Context().Done() }
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		answered := make(chan *sipgo.DialogClientSession, 1)
+		go func() {
+			dlgA, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
+			if err != nil {
+				t.Errorf("leg A: %v", err)
+			}
+			answered <- dlgA
+		}()
+		c := h.ringing()
+		c.mu.Lock()
+		c.finalSent, c.connected = true, true
+		c.mu.Unlock()
+		if ring {
+			_ = c.a.Respond(180, "Ringing", nil)
+		}
+		hungUp := make(chan struct{})
+		go func() { c.hangupA(); close(hungUp) }()
+		select {
+		case <-hungUp:
+			t.Fatalf("ring %v: gave up before the 200 was sent", ring)
+		case <-time.After(100 * time.Millisecond):
+		}
+		go func() { _ = c.a.Respond(200, "OK", sdpFor(30002)) }()
+		dlgA := <-answered
+		_ = dlgA.Ack(ctx)
+		h.wantBye(dlgA.InviteRequest)
+	}
+}
+
+// A stop can fail the caller while the far end's answer is on its way. No
+// BYE can go out before Falcon's ACK, so it must follow the ACK.
+func TestFarEndThatAnswersAStoppedCallIsHungUp(t *testing.T) {
+	for _, fasMode := range []string{"monitor", "enforce"} {
+		h := newHarness(t, options{action: score.ActionAllow, carryAll: true, fasMode: fasMode})
+		failed, acked := make(chan struct{}), make(chan struct{})
+		h.sw.onB = func(in *inbound) {
+			<-failed
+			_ = in.dlg.RespondSDP(sdpFor(30002))
+			close(acked)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		go func() { _, _, _ = h.sw.call(ctx, h.bridgeAddr(), 30000) }()
+		c := h.ringing()
+		c.finalA(503, nil)
+		close(failed)
+		<-acked
+		c.teardown(endShutdown)
+		h.wantBye(c.b.InviteRequest)
+	}
+}
+
+// ringing waits for leg B at the far end and returns its call.
+func (h *harness) ringing() (c *call) {
+	h.t.Helper()
+	in := <-h.sw.legBs
+	waitFor(h.t, "leg B", 3*time.Second, func() bool { c = h.br.lookup(callIDOf(in.req)); return c != nil })
+	return c
+}
+
+// wantBye waits for the BYE on the leg of this INVITE.
+func (h *harness) wantBye(invite *sip.Request) {
+	h.t.Helper()
+	timeout := time.After(3 * time.Second)
+	for {
+		select {
+		case bye := <-h.sw.byes:
+			if callIDOf(bye) == callIDOf(invite) {
+				return
+			}
+		case <-timeout:
+			h.t.Fatal("the leg was left up")
+		}
+	}
 }
 
 func TestBridgeCancelsTheFarEndWhenTheCallerCancels(t *testing.T) {
