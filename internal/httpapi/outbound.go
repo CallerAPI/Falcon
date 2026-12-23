@@ -56,12 +56,17 @@ func (s *Server) behaviour(ctx context.Context, req ScreenRequest, snap sipmsg.S
 // else is inbound.
 func (s *Server) direction(ctx context.Context, req ScreenRequest, snap sipmsg.Snapshot) (string, *score.CustomerCtx) {
 	said := strings.ToLower(strings.TrimSpace(req.Direction))
+	caller := snap.FromUser
+	if score.IsAnonymous(caller) {
+		// A hidden caller ID. The number is in P-Asserted-Identity.
+		caller = snap.PAIUser
+	}
 	if id := strings.TrimSpace(req.Customer); id != "" {
 		cc := &score.CustomerCtx{ID: id}
 		if c, ok, err := s.Store.Customer(ctx, id); err == nil && ok {
 			cc.Known = true
 			cc.HasDIDs = len(c.DIDs) > 0
-			cc.OwnsCaller = c.Owns(snap.FromUser)
+			cc.OwnsCaller = c.Owns(caller)
 		}
 		if said != "inbound" {
 			said = "outbound"
@@ -73,7 +78,7 @@ func (s *Server) direction(ctx context.Context, req ScreenRequest, snap sipmsg.S
 	}
 	customers := s.customerList(ctx)
 	for _, c := range customers {
-		if c.Owns(snap.FromUser) {
+		if c.Owns(caller) {
 			return "outbound", &score.CustomerCtx{ID: c.ID, Known: true, HasDIDs: true, OwnsCaller: true}
 		}
 	}

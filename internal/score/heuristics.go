@@ -243,7 +243,7 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 	if strings.TrimSpace(s.FromRaw) == "" {
 		add("missing_from", "identity", "From header is missing", 40)
 	}
-	if isAnonymous(from) && s.PAIUser == "" {
+	if IsAnonymous(from) && s.PAIUser == "" {
 		add("anonymous_from_no_pai", "identity", "Anonymous From without P-Asserted-Identity", 25)
 	}
 	if numbersDiffer(from, s.PAIUser) {
@@ -252,7 +252,7 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 	if numbersDiffer(from, s.RPIDUser) {
 		add("from_rpid_mismatch", "identity", "From user does not match Remote-Party-ID", 20)
 	}
-	if hasPrivacyID(s.Privacy) && !isAnonymous(from) && s.PAIUser != "" && numbersDiffer(from, s.PAIUser) {
+	if hasPrivacyID(s.Privacy) && !IsAnonymous(from) && s.PAIUser != "" && numbersDiffer(from, s.PAIUser) {
 		add("privacy_id_spoof", "identity", "Privacy id with a From that does not match PAI", 25)
 	}
 
@@ -638,7 +638,8 @@ func isScannerUA(ua string) bool {
 	return false
 }
 
-func isAnonymous(user string) bool {
+// IsAnonymous reports whether a SIP user part hides the caller ID.
+func IsAnonymous(user string) bool {
 	switch strings.ToLower(user) {
 	case "", "anonymous", "unavailable", "restricted", "unknown", "anonymous.invalid":
 		return true

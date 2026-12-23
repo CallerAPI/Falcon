@@ -458,7 +458,9 @@ FALCON_SIP_PEERS=203.0.113.10,198.51.100.0/24
 `OPTIONS` gets `200 OK` for health probes. UDP and TCP on one port. This is
 the path for Sansay, Sippy, PortaSwitch, Metaswitch, Ribbon, Oracle,
 AudioCodes, Cisco CUBE, and any proprietary class 4 platform. Details and
-per-vendor notes are in `adapters/README.md`.
+per-vendor notes are in `adapters/README.md`. This path does not read
+`X-Falcon-Customer`, so it does not reject a caller ID that a customer
+does not own. Use the call bridge for that check.
 
 ## Call bridge: Falcon in the call
 
@@ -499,10 +501,28 @@ Falcon through the switch's carrier routing.
    Otherwise the switch sends Falcon's calls back to Falcon, and Falcon
    refuses them with `482 Loop Detected`.
 5. Optional: in Falcon, open Rules, Your customers. Add each customer
-   with its numbers: the caller IDs it uses and its DIDs. Falcon then
-   names the customer on each call and rejects a caller ID that the
-   customer does not own. Without this step, Falcon still labels these
-   calls outbound.
+   with its account ID and its numbers: the caller IDs it uses and its
+   DIDs. Falcon then names the customer on each call from one of these
+   caller IDs. Without this step, Falcon still labels these calls
+   outbound. Falcon does not add a country code. Save a number with `+`
+   and its country code if the switch sends the country code, and without
+   both if it does not. If the switch sends both forms, save both.
+6. Optional, after step 5: to reject a caller ID that the customer does
+   not own, make the switch add `X-Falcon-Customer: <account ID>` to each
+   outbound call it sends to Falcon. Without this header, a caller ID on
+   no list passes, and a caller ID of another customer is labeled with
+   that customer. Before you add it:
+   - Use the account ID exactly as you saved it, upper and lower case
+     too. Falcon does not check the caller ID for an unknown account ID
+     or a customer with no numbers.
+   - Do not add it to inbound calls. The caller is not on the customer's
+     list, so Falcon rejects the call.
+   - Make the switch remove `X-Falcon-Customer` and `X-Falcon-Direction`
+     from the calls your customers send. Falcon trusts both: it uses the
+     first `X-Falcon-Customer`, and it does not check a call marked
+     `inbound`.
+   - For a hidden caller ID, make the switch send the customer's number
+     in `P-Asserted-Identity`. Without it, Falcon rejects the call.
 
 ### Inbound calls
 
@@ -584,7 +604,9 @@ that Falcon sends back to the switch is outbound, and a call on a route
 with a Send to address is inbound. A switch can also send
 `X-Falcon-Direction: inbound` or `outbound`, and name the customer with
 `X-Falcon-Customer`. `FALCON_SIP_DIRECTION=inbound` or `outbound` sets one
-direction for every call.
+direction for every call. When the header or the setting gives the
+direction, Falcon does not look up the customer by number. Only
+`X-Falcon-Customer` names it then.
 
 The bridge does not create FAS of its own:
 

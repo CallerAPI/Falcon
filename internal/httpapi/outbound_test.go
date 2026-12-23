@@ -329,6 +329,39 @@ func TestDirectionCallsToACustomersNumberAreInbound(t *testing.T) {
 	}
 }
 
+// A hidden caller ID is anonymous in From, with the number in
+// P-Asserted-Identity. The customer check reads it there. A number in From is
+// what the callee sees, so P-Asserted-Identity never replaces it.
+func TestHiddenCallerIDIsCheckedByItsAssertedNumber(t *testing.T) {
+	srv, _ := newTestServer(t)
+	const own, foreign = "+13125550100", "+18005551234"
+	if w := do(t, srv, http.MethodPut, "/v1/customers", map[string]any{"id": "acme", "dids": []string{own}}); w.Code != 200 {
+		t.Fatalf("customer: %d %s", w.Code, w.Body.String())
+	}
+	for _, tc := range []struct {
+		name, from, pai string
+		reject          bool
+	}{
+		{"hidden, own number", "anonymous", own, false},
+		{"hidden, number of someone else", "anonymous", foreign, true},
+		{"hidden, no number at all", "anonymous", "", true},
+		{"number of someone else in From, own number asserted", foreign, own, true},
+	} {
+		body := outboundInvite(tc.from, "+14155550100", tc.name)
+		if tc.pai != "" {
+			body["headers"].(map[string]string)["P-Asserted-Identity"] = "<sip:" + tc.pai + "@10.0.0.5>"
+		}
+		res := screenJSON(t, srv, body)
+		if hasReason(res, "caller_id_not_owned") != tc.reject || (res.Action == score.ActionReject) != tc.reject {
+			t.Errorf("%s: action %s, reasons %+v", tc.name, res.Action, res.Reasons)
+		}
+	}
+	dir, cc := srv.direction(context.Background(), ScreenRequest{}, sipmsg.Snapshot{FromUser: "anonymous", PAIUser: own})
+	if dir != "outbound" || cc == nil || cc.ID != "acme" {
+		t.Errorf("no customer named by the switch: direction %q customer %+v", dir, cc)
+	}
+}
+
 func mustParties(t *testing.T, db *store.SQLite) []store.Party {
 	t.Helper()
 	parties, err := db.Parties(context.Background(), "customer", time.Now().Add(-time.Hour), time.Now().Add(time.Hour), 50)

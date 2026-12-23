@@ -60,6 +60,13 @@ Fixed
   The ARI app needs `FALCON_ARI_CONTEXT` and does not start without it.
   If you copied the earlier example, follow "Upgrade from an earlier
   example" in `adapters/README.md`.
+- README, Call bridge: a saved customer list alone does not reject a
+  caller ID that the customer does not own. The switch must also send
+  `X-Falcon-Customer`. The setup steps now say so, and what to check
+  before you send it.
+- A customer can hide its caller ID. When From is anonymous, the caller ID
+  check reads the number in `P-Asserted-Identity`. Before, the check
+  rejected every hidden call. It still rejects one with no number there.
 
 - The bridge logs less from the SIP library. A line keeps only the
   transport, the local address, the network, the method, the duration,
