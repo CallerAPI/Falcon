@@ -22,8 +22,10 @@ type RollupRow struct {
 	Answered    int
 	TalkSeconds int
 	Callees     int
-	FirstSeen   time.Time
-	LastSeen    time.Time
+	// Flagged is how many of the calls came from a customer at review or act.
+	Flagged   int
+	FirstSeen time.Time
+	LastSeen  time.Time
 }
 
 // RollupStore builds the hourly counts of clean calls.

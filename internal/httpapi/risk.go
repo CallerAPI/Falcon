@@ -11,6 +11,7 @@ import (
 
 	"github.com/callerapi/falcon/internal/alerts"
 	"github.com/callerapi/falcon/internal/risk"
+	"github.com/callerapi/falcon/internal/store"
 )
 
 // handleRisk lists every customer with calls in the last hour, worst first.
@@ -117,17 +118,33 @@ func (s *Server) WatchRisk(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			s.riskAlerts(ctx, now)
+			results := s.Risk.Results(now)
+			s.riskAlerts(ctx, results)
+			s.Risk.Mark(results)
 			s.Risk.Sweep(now)
 		}
 	}
 }
 
-func (s *Server) riskAlerts(ctx context.Context, now time.Time) {
+// FlaggedNumbers returns the calling numbers of customers that were at review
+// or act in an hour, for telemetry.
+func (s *Server) FlaggedNumbers(hour time.Time) []store.RollupRow {
+	counts := s.Risk.Numbers.Hour(hour)
+	out := make([]store.RollupRow, 0, len(counts))
+	for _, n := range counts {
+		out = append(out, store.RollupRow{
+			Dim: "caller", Key: n.Number, Calls: n.Calls, Flagged: n.Calls, Completed: n.Calls,
+			Answered: n.Answered, TalkSeconds: n.TalkSeconds, Callees: n.Called, FirstSeen: n.First, LastSeen: n.Last,
+		})
+	}
+	return out
+}
+
+func (s *Server) riskAlerts(ctx context.Context, results []risk.Result) {
 	if s.Alerts == nil {
 		return
 	}
-	for _, r := range s.Risk.Results(now) {
+	for _, r := range results {
 		severity, action := "warning", "review_customer"
 		switch r.Level {
 		case risk.LevelAct:

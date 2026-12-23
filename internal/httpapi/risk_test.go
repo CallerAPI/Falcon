@@ -57,7 +57,7 @@ func TestPostedCallsScoreAndAlertOnce(t *testing.T) {
 		t.Errorf("%+v", got.Data)
 	}
 	for range 3 {
-		srv.riskAlerts(context.Background(), time.Now())
+		srv.riskAlerts(context.Background(), srv.Risk.Results(time.Now()))
 	}
 	sent := sink.snapshot()
 	if len(sent) != 1 {
@@ -147,5 +147,38 @@ func TestPostedCallsRefusesWhatItCanNotRead(t *testing.T) {
 	// Taken means counted.
 	if res := srv.Risk.Results(time.Now()); len(res) != 1 || res[0].Calls != 2 {
 		t.Errorf("%+v", res)
+	}
+}
+
+// From finished calls to the rows that telemetry sends: numbers of the bad
+// customer only, and no called number in any field.
+func TestFlaggedNumbersForTelemetry(t *testing.T) {
+	srv, _ := newTestServer(t)
+	if got := srv.FlaggedNumbers(time.Now()); len(got) != 0 {
+		t.Fatalf("an install that does not share has %d rows", len(got))
+	}
+	srv.Risk.Numbers = &risk.Numbers{}
+	calls := spoofingCalls("acme", 2000)
+	called := map[string]bool{}
+	for i, c := range calls {
+		c["from"] = fmt.Sprintf("+1646%07d", 2_220_000+i%400) // rented, not beside the called number
+		called[c["to"].(string)] = true
+	}
+	post := func() {
+		if w := do(t, srv, http.MethodPost, "/v1/calls", calls); w.Code != http.StatusOK {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	}
+	post()
+	srv.Risk.Mark(srv.Risk.Results(time.Now()))
+	post()
+	rows := append(srv.FlaggedNumbers(time.Now()), srv.FlaggedNumbers(time.Now().Add(-time.Hour))...)
+	if len(rows) != 400 {
+		t.Fatalf("%d rows", len(rows))
+	}
+	for _, r := range rows {
+		if called[r.Key] || r.Dim != "caller" || r.Label != "" || r.Calls != 5 || r.Flagged != 5 || r.Answered > r.Completed {
+			t.Fatalf("%+v", r)
+		}
 	}
 }

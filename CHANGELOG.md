@@ -10,6 +10,9 @@ Added
   of the SIP in HEP version 3. `GET /v1/risk` lists the customers, and the
   `customer_risk` webhook fires when one needs a person. Refusals by other
   networks (SIP 603 Network Blocked, 607, 608) count per customer.
+- Telemetry carries the calling numbers of a customer at `review` or `act`, as
+  hourly counts. No customer name, no score, and no called number. A caller ID
+  next to the called number stays here too. `FALCON_SHARE=false` turns it off.
 
 Security
 

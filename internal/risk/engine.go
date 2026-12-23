@@ -49,9 +49,15 @@ type party struct {
 	seen     int64
 	last     time.Time
 	calls    atomic.Int64
+	// known is set once the party has enough calls for a score of its own.
+	// rest and walk are how long its two groups of calls have been bad.
+	known      bool
+	rest, walk steady
 }
 
-func (p *party) add(c Call, from, to uint64) {
+// add counts a call. It says whether the calling number is one to report, and
+// whether this party has a score of its own to say that from.
+func (p *party) add(c Call, from, to uint64) (report, known bool) {
 	p.calls.Add(1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -59,7 +65,7 @@ func (p *party) add(c Call, from, to uint64) {
 	i := int(e % slots)
 	if p.epoch[i] != e || p.slot[i] == nil {
 		if p.slot[i] != nil && p.epoch[i] > e {
-			return // older than the window
+			return false, p.known // older than the window
 		}
 		p.slot[i], p.epoch[i] = &period{}, e
 	}
@@ -68,6 +74,11 @@ func (p *party) add(c Call, from, to uint64) {
 	if c.At.After(p.last) {
 		p.last = c.At
 	}
+	bad := p.rest
+	if next {
+		bad = p.walk
+	}
+	return bad >= steadyMarks && !c.Listed, p.known
 }
 
 // trail is when the last keys were called. A key is a number, or a group of
@@ -157,6 +168,8 @@ type Result struct {
 	Called      int64     `json:"called_numbers"`
 	Callers     []Caller  `json:"top_callers,omitempty"`
 	LastCall    time.Time `json:"last_call"`
+	// rest and walk say which of the calls are bad on their own (see blame).
+	rest, walk Level
 }
 
 // oldestSlot is the first ten minute slot that a score made at now counts.
@@ -190,6 +203,7 @@ func (p *party) describe(all *period) Result {
 		Customer: p.customer, Origin: p.origin, Score: all.rate(), Calls: a.Calls, Answered: a.Answered,
 		TalkSeconds: a.TalkSeconds, CallerIDs: a.Callers(), Called: a.Callees(), LastCall: p.last,
 	}
+	r.rest, r.walk = all.blame()
 	for _, v := range all.callers {
 		if v.Calls -= v.extra; v.Calls > 1 {
 			r.Callers = append(r.Callers, v)
@@ -227,6 +241,8 @@ type Engine struct {
 	}
 	calls   atomic.Int64
 	evicted atomic.Int64
+	// Numbers is set on an install that shares telemetry. Nil counts none.
+	Numbers *Numbers
 }
 
 // New returns an empty engine.
@@ -251,11 +267,17 @@ func (e *Engine) Add(c Call) {
 	}
 	e.calls.Add(1)
 	from, to := digits(c.From), digits(c.To)
-	e.party(c.Customer, "").add(c, from, to)
+	report, _ := e.party(c.Customer, "").add(c, from, to)
 	if c.Origin != "" {
 		if p := e.party(c.Customer, c.Origin); p != nil {
-			p.add(c, from, to)
+			// One bad origid does not make the numbers of the others bad.
+			if own, known := p.add(c, from, to); known {
+				report = own
+			}
 		}
+	}
+	if report && e.Numbers != nil {
+		e.Numbers.add(c, to)
 	}
 }
 

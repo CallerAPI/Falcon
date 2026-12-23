@@ -32,6 +32,7 @@ import (
 	"github.com/callerapi/falcon/internal/numbercheck"
 	"github.com/callerapi/falcon/internal/passive"
 	"github.com/callerapi/falcon/internal/reputation"
+	"github.com/callerapi/falcon/internal/risk"
 	"github.com/callerapi/falcon/internal/score"
 	"github.com/callerapi/falcon/internal/shaken"
 	"github.com/callerapi/falcon/internal/sipserver"
@@ -182,6 +183,8 @@ func main() {
 		log.Fatalf("falcon identity: %v", err)
 	}
 	if cfg.Share {
+		api.Risk.Numbers = &risk.Numbers{}
+		q.Flagged = api.FlaggedNumbers
 		hmacKey, err := ensureSecret(ctx, db, "share_hmac_key")
 		if err != nil {
 			log.Fatalf("falcon share key: %v", err)
@@ -439,7 +442,7 @@ func logSharing(api *httpapi.Server) {
 		log.Printf("falcon telemetry: off (FALCON_SHARE=false)")
 		return
 	}
-	log.Printf("falcon telemetry: on. Redacted screening events go to %s every 30s. Called numbers, forwarding numbers, the PASSporT, SDP, recordings, and transcripts never leave this host. Opt out with FALCON_SHARE=false.", api.Cfg.CallerAPIBase+export.Endpoint)
+	log.Printf("falcon telemetry: on. Redacted screening events go to %s every 30s, and the calling numbers of customers at review or act once an hour. Called numbers, forwarding numbers, the PASSporT, SDP, recordings, and transcripts never leave this host. Opt out with FALCON_SHARE=false.", api.Cfg.CallerAPIBase+export.Endpoint)
 }
 
 // ensureSecret returns a stored random secret, creating it on first use.

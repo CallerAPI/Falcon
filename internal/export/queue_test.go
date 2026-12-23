@@ -246,6 +246,70 @@ func TestCleanCallsTravelAsCounts(t *testing.T) {
 	}
 }
 
+// A flagged number travels in the hour's counts, in a row of its own also when
+// it has clean calls, so the two never mix.
+func TestFlaggedNumbersJoinTheHour(t *testing.T) {
+	db, err := store.OpenSQLite(filepath.Join(t.TempDir(), "q.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	hour := time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
+	both, only := "+1312"+"5550100", "+1312"+"5550101"
+	for i := range 4 {
+		if _, err := db.Insert(ctx, store.Event{From: both, To: fmt.Sprintf("+1415"+"555010%d", i), Action: score.ActionAllow, Direction: "inbound", CallID: "c", ReceivedAt: hour.Add(10 * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[string]share.Rollup{}
+	posts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req telemetryRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		posts++
+		for _, x := range req.Rollups {
+			k := x.Dim + x.Key
+			if x.Flagged > 0 {
+				k += " flagged"
+			}
+			if _, dup := got[k]; dup {
+				t.Errorf("two rows for %s", k)
+			}
+			got[k] = x
+		}
+	}))
+	defer srv.Close()
+	q := &Queue{Store: db, CallerAPI: &CallerAPI{BaseURL: srv.URL, InstallID: "i", Version: "t", HMACKey: []byte("k")}, now: func() time.Time { return hour.Add(2 * time.Hour) }}
+	q.Flagged = func(h time.Time) []store.RollupRow {
+		if !h.Equal(hour) {
+			return nil
+		}
+		row := store.RollupRow{Dim: "caller", Calls: 30, Flagged: 30, Completed: 30, Answered: 9, TalkSeconds: 90, Callees: 28, FirstSeen: hour, LastSeen: hour.Add(50 * time.Minute)}
+		a, b := row, row
+		a.Key, b.Key = both, only
+		return []store.RollupRow{a, b}
+	}
+	q.drain(ctx)
+	if r := got["caller"+both]; r.Calls != 4 || r.Flagged != 0 || r.Callees != 4 {
+		t.Errorf("%+v", r)
+	}
+	if r := got["caller"+both+" flagged"]; r.Calls != 30 || r.Flagged != 30 || r.Callees != 28 || r.FirstSeen != "2026-10-21T09:00:00Z" || r.LastSeen != "2026-10-21T09:50:00Z" {
+		t.Errorf("%+v", r)
+	}
+	if r := got["caller"+only+" flagged"]; r.Calls != 30 || r.Flagged != 30 || r.Answered != 9 || r.TalkSeconds != 90 {
+		t.Errorf("%+v", r)
+	}
+	if r := got["install"]; r.Calls != 4 || r.Flagged != 0 {
+		t.Errorf("%+v", r)
+	}
+	before := posts
+	q.drain(ctx)
+	if posts != before {
+		t.Error("the hour was sent again")
+	}
+}
+
 func TestRetryAfterHeader(t *testing.T) {
 	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	for in, want := range map[string]time.Duration{

@@ -1221,7 +1221,7 @@
       $("#setData").innerHTML = '<div class="card-head"><h2>Data and privacy</h2></div>' +
         '<form id="retForm" class="form-row" style="grid-template-columns:repeat(2, minmax(0,1fr)) auto"><label class="field">Keep calls (days)<input name="retention_days" type="number" min="1" max="3650" value="' + e.retention_days + '"></label>' +
         '<label class="field">Keep raw SIP (days)<input name="raw_sip_retention_days" type="number" min="0" max="3650" value="' + e.raw_sip_retention_days + '"></label><button class="btn" type="submit">Save</button></form>' +
-        '<dl class="kv"><dt>Telemetry</dt><dd>' + (share.effective ? "On. Redacted call decisions go to CallerAPI and make every install sharper. Set FALCON_SHARE=false to turn it off." : status && status.demo && status.demo.enabled ? "Off in demo mode. Demo calls are synthetic." : "Off (FALCON_SHARE=false).") + "</dd>" +
+        '<dl class="kv"><dt>Telemetry</dt><dd>' + (share.effective ? "On. Redacted call decisions go to CallerAPI and make every install sharper. The calling numbers of a customer or a carrier trunk at review or act go there too, once an hour. Set FALCON_SHARE=false to turn it off." : status && status.demo && status.demo.enabled ? "Off in demo mode. Demo calls are synthetic." : "Off (FALCON_SHARE=false).") + "</dd>" +
         "<dt>Never leaves this host</dt><dd>" + esc((share.redacted || []).join(", ")) + "</dd></dl>";
       $("#retForm").onsubmit = async (ev) => {
         ev.preventDefault();

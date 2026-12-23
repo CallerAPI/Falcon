@@ -43,8 +43,11 @@ type Rollup struct {
 	Answered    int    `json:"answered,omitempty"`
 	TalkSeconds int    `json:"talk_seconds,omitempty"`
 	Callees     int    `json:"callees,omitempty"`
-	FirstSeen   string `json:"first_seen,omitempty"`
-	LastSeen    string `json:"last_seen,omitempty"`
+	// Flagged is the calls that came from a customer the operator's own
+	// Falcon has at review or act.
+	Flagged   int    `json:"flagged,omitempty"`
+	FirstSeen string `json:"first_seen,omitempty"`
+	LastSeen  string `json:"last_seen,omitempty"`
 }
 
 var longDigits = regexp.MustCompile(`\d{7,}`)

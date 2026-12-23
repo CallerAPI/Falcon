@@ -24,6 +24,9 @@ type Queue struct {
 	// CleanEvery sends one clean inbound call in N in full as a sample.
 	// Zero sends none. Every clean call is counted in the hourly rollup.
 	CleanEvery int
+	// Flagged returns the calling numbers of customers at review or act in
+	// the hour that starts at the given time. Nil has none.
+	Flagged func(hour time.Time) []store.RollupRow
 
 	apiFailures int
 	// pauseUntil holds the next CallerAPI attempt after a failure.
@@ -175,6 +178,9 @@ func (q *Queue) sendRollups(ctx context.Context) {
 			log.Printf("falcon telemetry: rollup %s: %v", next.Format(time.RFC3339), err)
 			return
 		}
+		if q.Flagged != nil {
+			rows = append(rows, q.Flagged(next)...)
+		}
 		wire := wireRollups(next, rows)
 		for start := 0; start < len(wire); start += maxRollupsPerPost {
 			if err := q.CallerAPI.Send(ctx, Batch{Rollups: wire[start:min(start+maxRollupsPerPost, len(wire))]}); err != nil {
@@ -202,7 +208,7 @@ func wireRollups(hour time.Time, rows []store.RollupRow) []share.Rollup {
 	for _, r := range rows {
 		out = append(out, share.Rollup{
 			Hour: hour.UTC().Format(time.RFC3339), Dim: r.Dim, Key: r.Key, Label: share.SafeLabel(r.Label), SPC: r.SPC, Fingerprint: r.Fingerprint,
-			Calls: r.Calls, Verified: r.Verified, Completed: r.Completed, Answered: r.Answered, TalkSeconds: r.TalkSeconds, Callees: r.Callees,
+			Calls: r.Calls, Verified: r.Verified, Completed: r.Completed, Answered: r.Answered, TalkSeconds: r.TalkSeconds, Callees: r.Callees, Flagged: r.Flagged,
 			FirstSeen: stamp(r.FirstSeen), LastSeen: stamp(r.LastSeen),
 		})
 	}

@@ -120,7 +120,10 @@ How the network stays honest:
   enforce mode needs two CallerAPI accounts that agree.
 - **Two reporters for a spam listing.** Telemetry adds a number to the
   CallerAPI spam database only when two reporters saw it, and one of them
-  is on an account. Your deny list never lists a number for anyone else.
+  is on an account. Your deny list never lists a number for anyone else. A
+  number of a customer that your Falcon scored as bad needs two reporters too.
+  It must also have called 25 different numbers in one hour, with at most half
+  of its calls answered and short talks.
 
 `FALCON_SHARE=false` turns sharing off. Telemetry stops, and the engine
 still screens on its own.
@@ -150,9 +153,35 @@ clean calls of the hour before, per verified signer, per sending tool, per
 calling number with 3 or more calls, and for the whole install: calls,
 verified calls, answered calls, and talk time. A calling number also gets
 the count of different numbers it called in 24 hours. The called numbers
-stay here. One clean call in 20 also travels as a full event, for header
+stay here.
+
+One clean call in 20 also travels as a full event, for header
 analytics (`FALCON_SHARE_CLEAN_EVERY`, 0 sends none). A clean outbound
 call is never sent, and neither is a caller that shows the called number.
+
+When Falcon scores your customers (see [Score your customers](#score-your-customers-with-no-call-delay))
+and one is at `act`, or at `review` for five minutes, its calling numbers
+travel in hourly counts too: calls, answered calls, talk time, and how many
+different numbers each one called in the hour. These are the numbers that hurt
+every other carrier. The name of the customer, its score, and the called
+numbers stay here. A carrier that brings calls to your numbers is scored the
+same way, so on a carrier trunk that is mostly robocalls the numbers of other
+callers go out too. The counts are kept in memory and not in your local
+database. Never part of them are:
+
+- a caller ID that equals the called number or stands next to it, because it
+  is made up and belongs to a stranger,
+- a number that is on the spam list or your deny rules,
+- a number that can not exist, or that does not say its country,
+- the numbers of a STIR/SHAKEN `origid` that is not bad itself, once it has
+  200 calls in the hour,
+- the numbers of a customer at `watch` or `ok`.
+
+Falcon reads ten digits, and eleven that start with 1, as a North American
+number. A switch in another country that writes its national numbers that way,
+as in Mexico, India, or China, would report numbers of strangers in North
+America. Such a switch must send the country code with a plus or `00`, or run
+with `FALCON_SHARE=false`.
 
 What is never sent:
 
@@ -195,8 +224,10 @@ When CallerAPI answers with `Retry-After`, Falcon waits that long. After
 other failures the wait doubles from 30 seconds up to 15 minutes. Events
 wait in the local database until they are sent.
 
-If you screen outbound calls on the same switch, the calling number is your
-subscriber. Run that switch with `FALCON_SHARE=false`.
+If you screen or score outbound calls, the calling number is your customer's.
+Falcon sends one only when a call has a signal or the customer is at `review`
+or `act`. When a customer sells to others, good numbers can be among them. If
+your contracts do not allow that, run that switch with `FALCON_SHARE=false`.
 
 Set `CALLERAPI_API_KEY` to have your account credited for the contribution.
 Without a key the install is anonymous.
@@ -434,14 +465,18 @@ phone company. Only outside evidence finds those: the spam list, refusals, or
 an `origid`. Every address that sends you calls gets a score, also a carrier
 that delivers calls to your numbers. Calls that reach a block of numbers in no
 order got no points for numbers in sequence in our tests, but many short calls
-can still bring that carrier to `watch` or `review`. A dialer that shuffles its
+can still bring that carrier to `watch` or `review`. At `review` or `act` the
+calling numbers on such a carrier trunk are reported too, and those are people
+and companies who called you, not numbers of a customer. A dialer that shuffles its
 list gets no points for the sequence either. One that walks a hundred ranges
 at once can lose some or all of them, and so can one that makes 20,000 calls
 an hour in one range when you post finished calls, because those carry no
 start time. A company that alerts all its own desk phones in order can show
 `review`. The levels were set on simulated traffic, so compare the first
 report with the customers you already know.
-Scores stay in memory on this host and are not part of telemetry.
+Scores and customer names stay in memory on this host. The calling numbers of a
+customer at `review` or `act` are part of [telemetry](#telemetry-on-by-default-called-party-redacted)
+while `FALCON_SHARE` is on. `falcon cdr` sends nothing.
 
 `GET /v1/risk` returns every customer, its reasons, and its busiest caller IDs.
 

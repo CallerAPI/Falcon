@@ -19,6 +19,7 @@ var partNames = [parts]string{"neighbor_calls", "sequential_calls", "listed_call
 type period struct {
 	all     Agg
 	part    [parts]*Agg
+	rest    Agg // the calls that are in no part
 	callers map[string]Caller
 }
 
@@ -38,6 +39,22 @@ func (p *period) add(c Call, from, to uint64, next, walk bool) {
 		}
 		p.part[i].add(c, from, to, walk, neighbor)
 	}
+	if !neighbor && !next && !c.Listed {
+		p.rest.add(c, from, to, walk, neighbor)
+	}
+}
+
+// blame rates the calls whose numbers can be reported: those with no warning
+// sign, and those in a range. Each group stands on its own, so the numbers of
+// good calls are not reported for the bad calls beside them. The spam list and
+// the deny rules do not count here, because reports feed the list.
+func (p *period) blame() (rest, walk Level) {
+	if a := p.part[partSequential]; a != nil {
+		own := *a
+		own.Listed = 0
+		walk = Rate(&own).Level
+	}
+	return Rate(&p.rest).Level, walk
 }
 
 // count keeps the busiest caller IDs in a fixed space. A new number takes
@@ -77,6 +94,7 @@ func (p *period) count(c Call) {
 
 func (p *period) merge(o *period) {
 	p.all.Merge(&o.all)
+	p.rest.Merge(&o.rest)
 	if p.callers == nil {
 		p.callers = make(map[string]Caller, len(o.callers))
 	}

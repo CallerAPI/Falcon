@@ -87,7 +87,7 @@ Settings shows which add-ons are on. In full:
 | `api.callerapi.com` (feed) | On the refresh timer | A GET for the spam list. Only with a key and `FALCON_SPAM_FEED=true`. |
 | `api.callerapi.com` (live lookup) | Per screened INVITE | The calling number. Only with a key and `FALCON_VOICE_FIREWALL=true`. |
 | `api.callerapi.com` (BCID verify) | Per screened INVITE | The calling number, the called number, and an optional in-band assertion. Only with a key and `FALCON_BCID=true` (the default). Off with `FALCON_BCID=false`. |
-| `api.callerapi.com` (telemetry) | Every 30 seconds, up to 15 minutes apart after a failure. Hourly counts once an hour. | Calls with a signal as redacted events, and one clean call in 20 as a sample. Clean inbound calls as hourly counts per verified signer, sending tool, calling number with 3 or more calls, and install, with no called number. Each event carries its local event id: decision, score, reasons, calling number, source IP, User-Agent, signer, verification result, SIP headers with the called party replaced by `REDACTED`, no `Identity` header, no SDP, no recordings, no transcripts. On by default. Off with `FALCON_SHARE=false`. Never in demo mode. See the README section "Telemetry". |
+| `api.callerapi.com` (telemetry) | Every 30 seconds, up to 15 minutes apart after a failure. Hourly counts once an hour. | Calls with a signal as redacted events, and one clean call in 20 as a sample. Clean inbound calls as hourly counts per verified signer, sending tool, calling number with 3 or more calls, and install, with no called number. Calling numbers of a customer, or of a carrier that sends you calls, at `review` or `act` as hourly counts, without its name, its score, or a called number. Each event carries its local event id: decision, score, reasons, calling number, source IP, User-Agent, signer, verification result, SIP headers with the called party replaced by `REDACTED`, no `Identity` header, no SDP, no recordings, no transcripts. On by default. Off with `FALCON_SHARE=false`. Never in demo mode. See the README section "Telemetry". |
 | `api.callerapi.com` (FCC list) | Every 6 hours | A signed GET for the FCC standing of every provider. Nothing about your upstreams is sent. Matching runs on this host. Off with `FALCON_FCC=false`. |
 | Your S3 endpoint | Every 30 seconds | Screened events as JSONL, unredacted. Only with your credentials. |
 
@@ -154,9 +154,9 @@ Logs name no phone numbers.
    `FALCON_SHARE=false` turns it off. Telemetry sends a keyed hash in place
    of the called number, and the key never leaves the host. With a CallerAPI
    key, Business Caller ID sends the calling and called numbers of each
-   screened INVITE. `FALCON_BCID=false` turns it off. Turn telemetry off on
-   any switch that screens outbound calls, because there the calling number
-   is your subscriber.
+   screened INVITE. `FALCON_BCID=false` turns it off. On a switch that
+   screens or scores outbound calls the calling number is your customer's. If
+   your contracts do not allow sharing it, turn telemetry off there.
 6. Run as a non-root user. The container image is distroless and runs as
    `nonroot`.
 7. Pin a version. Read the changelog before upgrading.
