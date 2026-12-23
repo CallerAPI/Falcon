@@ -114,10 +114,11 @@ const (
 	brackets = `<([^<>"]*)>`
 	number   = `[+\d()-]{7,}`
 	token    = `[\w.!%*+'~/-]`
+	param    = `\s*;\s*` + token + `+(?:=(?:` + quoted + `|` + token + `+))?`
 )
 
-// A called-party header is built again from what uriStart and params match.
-// No other text of the header is sent.
+// The Request-URI and a called-party header are built again from what uriStart,
+// params and sipParams match. No other text of them is sent.
 var (
 	quotedText = regexp.MustCompile(`(?s)` + quoted)
 	bracketURI = regexp.MustCompile(brackets)
@@ -130,8 +131,10 @@ var (
 	// A number can also stand where the host belongs, as in <sip:4155550123>.
 	uriStart = regexp.MustCompile(`(?is)^\s*(?:(sips?:)(?:([^<>"]*@)|` + number + `[\w.-]*)?` +
 		`((?:[\w.-]+|\[[\da-f:.]+\])(?::\d{1,5}\b)?)?|(tel:)[^;<>?,"\s]*|` + number + `)`)
-	// params matches ;name, ;name=value and the ?name=value of a URI.
-	params = regexp.MustCompile(`(?s)^(?:\s*;\s*` + token + `+(?:=(?:` + quoted + `|` + token + `+))?|[?&]` + token + `+=` + token + `*)*`)
+	// params matches ;name and ;name=value. sipParams also matches the
+	// ?name=value&name=value that only a sip URI has.
+	params    = regexp.MustCompile(`(?s)^(?:` + param + `)*`)
+	sipParams = regexp.MustCompile(`(?s)^(?:` + param + `|[?&]` + token + `+=` + token + `*)*`)
 	// escaped matches a parameter name or value that holds a % escape.
 	escaped = regexp.MustCompile(token + `*%` + token + `*`)
 )
@@ -218,13 +221,12 @@ func summarize(raw json.RawMessage) *Summary {
 }
 
 type scrubber struct {
-	called string
-	tail   string
-	user   string
+	tail string
+	user string
 }
 
 func newScrubber(called, user string) scrubber {
-	s := scrubber{called: called}
+	var s scrubber
 	if len(called) >= 7 {
 		s.tail = called[len(called)-7:]
 	}
@@ -235,24 +237,20 @@ func newScrubber(called, user string) scrubber {
 	return s
 }
 
-// text replaces any digit run that is, ends with, or is contained in the
-// called number. Seven digits is the shortest national number worth hiding
-// and long enough to miss timestamps and Call-IDs in practice; a false hit
-// only removes a number that was not the subscriber's.
+// text replaces any digit run that holds the last seven digits of the called
+// number. Seven digits is the shortest national number worth hiding and long
+// enough to miss timestamps and Call-IDs in practice; a false hit only removes
+// a number that was not the subscriber's.
 func (s scrubber) text(in string) string {
 	if in == "" {
 		return in
 	}
 	if s.tail != "" {
 		in = numberRun.ReplaceAllStringFunc(in, func(run string) string {
-			d := digits(run)
-			if len(d) < 7 {
-				return run
-			}
-			// Ends with the subscriber's last seven digits, is a prefix of
-			// the subscriber's number, or contains the whole number (an
-			// extension-suffixed form). Privacy wins over a false hit.
-			if strings.HasSuffix(d, s.tail) || strings.HasSuffix(s.called, d) || strings.Contains(d, s.called) {
+			// The seven digits can stand anywhere: a Call-ID can hold the
+			// number with or without its country code and a timestamp or
+			// an extension behind it. Privacy wins over a false hit.
+			if strings.Contains(digits(run), s.tail) {
 				return Redacted
 			}
 			return run
@@ -306,27 +304,29 @@ func (s scrubber) sip(raw string) string {
 }
 
 func unfold(lines []string) []string {
-	out := make([]string, 0, len(lines))
+	var b strings.Builder
 	for _, l := range lines {
 		if l == "" {
 			continue
 		}
-		if (l[0] == ' ' || l[0] == '\t') && len(out) > 0 {
-			out[len(out)-1] += " " + strings.TrimSpace(l)
-			continue
+		if (l[0] == ' ' || l[0] == '\t') && b.Len() > 0 {
+			l = " " + strings.TrimSpace(l)
+		} else if b.Len() > 0 {
+			b.WriteByte('\n')
 		}
-		out = append(out, l)
+		b.WriteString(l)
 	}
-	return out
+	return strings.Split(b.String(), "\n")
 }
 
-// redactStartLine hides the Request-URI user of a request. Responses pass.
+// redactStartLine rewrites the Request-URI of a request. A response passes,
+// and so does the * of OPTIONS.
 func redactStartLine(line string) string {
 	parts := strings.Fields(line)
-	if len(parts) < 3 || strings.HasPrefix(parts[0], "SIP/") {
+	if len(parts) < 3 || strings.HasPrefix(parts[0], "SIP/") || parts[1] == "*" {
 		return line
 	}
-	parts[1] = redactURIUser(parts[1])
+	parts[1] = redactURI(parts[1])
 	return strings.Join(parts, " ")
 }
 
@@ -349,7 +349,7 @@ func redactValues(v string) string {
 	}
 	for _, value := range headerValue.FindAllString(v, -1) {
 		if m := nameAddr.FindStringSubmatch(value); m != nil {
-			out = append(out, "<"+redactURI(m[1])+">"+redactParams(m[2]))
+			out = append(out, "<"+redactURI(m[1])+">"+redactParams(params.FindString(m[2])))
 		} else {
 			out = append(out, redactURI(value))
 		}
@@ -365,23 +365,33 @@ func redactURI(uri string) string {
 		return Redacted
 	}
 	user, host, rest := m[2], m[3], uri[len(m[0]):]
+	keep := params
+	if m[1] != "" {
+		keep = sipParams
+	}
+	kept := keep.FindString(rest)
 	if user != "" {
 		user = Redacted + "@"
-	} else if strings.TrimSpace(params.ReplaceAllString(rest, "")) != "" {
+	} else if strings.TrimSpace(rest[len(kept):]) != "" {
 		// Broken text: the host and the parameters can be part of a user.
-		host, rest = Redacted, ""
+		host, kept = Redacted, ""
 	} else if !strings.ContainsAny(host, ".:") {
 		// sip:alice is more likely a user than a host.
 		host = Redacted
 	}
-	return m[1] + m[4] + user + host + redactParams(rest)
+	if strings.Trim(host, "0123456789-:") == "" {
+		// Digits only is more likely a number than a host.
+		host = Redacted
+	}
+	return m[1] + m[4] + user + host + redactParams(kept)
 }
 
-// redactParams keeps the parameters at the start of s. A quoted or escaped
-// value is free text and can hold a name or a URI, as the target parameter
-// of RFC 4458 does. A plain value can hold a number, as phone-context does.
+// redactParams takes parameters that params or sipParams matched. A quoted or
+// escaped value is free text and can hold a name or a URI, as the target
+// parameter of RFC 4458 does. A plain value can hold a number, as
+// phone-context does.
 func redactParams(s string) string {
-	s = quotedText.ReplaceAllString(params.FindString(s), `"`+Redacted+`"`)
+	s = quotedText.ReplaceAllString(s, `"`+Redacted+`"`)
 	s = escaped.ReplaceAllString(s, Redacted)
 	return numberRun.ReplaceAllStringFunc(s, func(run string) string {
 		if len(digits(run)) < 7 {
@@ -401,32 +411,6 @@ func asciiLower(s string) string {
 		}
 	}
 	return string(b)
-}
-
-// redactURIUser replaces the user part of sip:, sips:, and tel: URIs.
-func redactURIUser(uri string) string {
-	lower := asciiLower(uri)
-	for _, scheme := range []string{"sips:", "sip:", "tel:"} {
-		i := strings.Index(lower, scheme)
-		if i < 0 {
-			continue
-		}
-		start := i + len(scheme)
-		rest := uri[start:]
-		if scheme == "tel:" {
-			end := strings.IndexAny(rest, ";>? ")
-			if end < 0 {
-				end = len(rest)
-			}
-			return uri[:start] + Redacted + rest[end:]
-		}
-		if at := strings.IndexByte(rest, '@'); at >= 0 {
-			return uri[:start] + Redacted + rest[at:]
-		}
-		// sip:host with no user: nothing to hide.
-		return uri
-	}
-	return uri
 }
 
 func userPart(to string) string {

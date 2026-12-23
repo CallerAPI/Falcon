@@ -110,7 +110,7 @@ The called party is the operator's subscriber. Before an event leaves the
 host, `internal/share` replaces the called number with `REDACTED` in the
 `to` field, the Request-URI, the `To`, `P-Called-Party-ID`, `Diversion`,
 `History-Info`, `Referred-By`, and `Target-Dialog` headers including display
-names, and then removes any remaining digit run that ends with the same
+names, and then removes any remaining digit run that holds the same last
 seven digits from every other header, the Call-ID, and reason text. The
 `Identity` header is removed because the PASSporT carries the called number
 in its `dest` claim; the verification booleans are sent instead. The SDP

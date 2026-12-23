@@ -27,6 +27,8 @@ func FuzzRedact(f *testing.F) {
 	f.Add("000\r\n\r\n", "0000000", "1111000000000000000000")
 	// CI found this: compact To keeps a longer digit run in front of tel:.
 	f.Add("0\r\nT: 4155550123tel:+14155550123\r\n\r\n", "4155550", "0")
+	// The national form of the called number with more digits behind it.
+	f.Add("4155550123-1700000000@x", "+14155550123", "")
 	// Forwarded numbers: several values in one header, and compact Referred-By.
 	f.Add("0\r\nDiversion: <sip:4155550999@x>;reason=away, <sip:4155550777@x>\r\n\r\n", "", "")
 	f.Add("0\r\nHistory-Info: <sip:4155550999@x>;index=1, <sip:4155550777@x>;index=1.1\r\n\r\n", "", "")
@@ -55,8 +57,9 @@ func FuzzRedact(f *testing.F) {
 		for _, r := range out.Reasons {
 			fields = append(fields, r.Detail)
 		}
-		called := digits(to)
-		if len(called) >= 7 && strings.Contains(strings.Join(fields, "\n"), called) {
+		// The last seven digits stand for every form of the number, with or
+		// without its country code.
+		if called := digits(to); len(called) >= 7 && strings.Contains(strings.Join(fields, "\n"), called[len(called)-7:]) {
 			t.Fatalf("called digits %q leaked:\n%q", called, fields)
 		}
 		if out.To != Redacted {

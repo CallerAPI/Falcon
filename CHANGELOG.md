@@ -13,6 +13,10 @@ Security
   in `b` was sent as it was. A forwarding number in a parameter, such as
   `target` or `phone-context`, was sent too and is now replaced. Upgrade
   if your switch sends these headers.
+- Telemetry redacts the parameters of the Request-URI in the same way.
+  It also replaces the called number without its country code when more
+  digits follow it, as in a Call-ID made of the number and a timestamp.
+  Before, both were sent as they were. Upgrade if your switch sends them.
 
 Changed
 

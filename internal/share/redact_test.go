@@ -220,6 +220,7 @@ func TestRedactHidesEveryForwardedNumber(t *testing.T) {
 		{"History-Info: <sip:c.example?Reason=SIP%3Bcause%3D302&4155550999>;index=1", "History-Info: <sip:REDACTED>;index=1"},
 		{`Diversion: sip:jane.doe;ext=4155550999"@c.example;x="`, "Diversion: sip:REDACTED"},
 		{"Diversion: <sip:4155550999:5060>", "Diversion: <sip:REDACTED>"},
+		{"Diversion: sip:c.example , " + b, "Diversion: sip:c.example, " + hidden},
 		// The URI is the first <> outside quotes.
 		{`To: "Jane Subscriber" ` + a + `;tag=b2;x="<foo>";y=1`, "To: " + hidden + `;tag=b2;x="REDACTED";y=1`},
 		{"Diversion: " + a + " <sip:jane@d.example>", "Diversion: " + hidden},
@@ -240,6 +241,20 @@ func TestRedactHidesEveryForwardedNumber(t *testing.T) {
 			"Diversion: <tel:REDACTED;phone-context=REDACTED>;reason=away, <tel:REDACTED;phone-context=c.example;ext=22>"},
 		{"Diversion: " + a + ";x=4155550777;counter=1, 4155550999;4155550777",
 			"Diversion: " + hidden + ";x=REDACTED;counter=1, REDACTED;REDACTED"},
+		{"Diversion: " + a + ";x=%Jane;y=Jane%;z=Jane, <tel:102;phone-context=+1.914.555>",
+			"Diversion: " + hidden + ";x=REDACTED;y=REDACTED;z=Jane, <tel:REDACTED;phone-context=REDACTED>"},
+		{"Diversion: " + a + ";x=123456;y=123-456;z=1234567", "Diversion: " + hidden + ";x=123456;y=123-456;z=REDACTED"},
+		{"Diversion: <sips:4155550999@c.example> ; reason=away ; counter=1, SIP:4155550777@c.example, <TEL:4155550777>",
+			"Diversion: <sips:REDACTED@c.example> ; reason=away ; counter=1, SIP:REDACTED@c.example, <TEL:REDACTED>"},
+		// Only a sip URI has ?name=value.
+		{"Diversion: 4155550999?x=Jane, <tel:4155550999?x=Jane>;reason=away, " + b + "?x=Jane",
+			"Diversion: REDACTED, <tel:REDACTED>;reason=away, " + hidden},
+		{"Diversion: <sips:4155550999@c.example?x=1&y=2>", "Diversion: <sips:REDACTED@c.example?x=1&y=2>"},
+		// A host of digits only is more likely a number.
+		{"Diversion: <sip:415@5550991>;reason=away, <sip:415@555-0991:5060>, <sip:415@203.0.113.9>, <sip:415@pbx1>",
+			"Diversion: <sip:REDACTED@REDACTED>;reason=away, <sip:REDACTED@REDACTED>, <sip:REDACTED@203.0.113.9>, <sip:REDACTED@pbx1>"},
+		// A folded header is one header.
+		{"Diversion: " + a + ";reason=away,\r\n  " + b + "\r\n\t;reason=busy", "Diversion: " + hidden + ";reason=away, " + hidden + " ;reason=busy"},
 		// The called number in a host goes in the pass over the result.
 		{"To: <sip:alice@4155550123.c.example>;tag=b2", "To: <sip:REDACTED@REDACTED.c.example>;tag=b2"},
 	} {
@@ -247,6 +262,56 @@ func TestRedactHidesEveryForwardedNumber(t *testing.T) {
 		ev.RawSIP = "INVITE sip:4155550123@c.example SIP/2.0\r\n" + c.in + "\r\n\r\n"
 		if got := strings.Split(Redact(ev, nil).RawSIP, "\r\n")[1]; got != c.want {
 			t.Errorf("\n  in %s\n got %s\nwant %s", c.in, got, c.want)
+		}
+	}
+}
+
+// The Request-URI follows the same rule as the URI of a forwarding header.
+func TestRedactRequestURI(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"INVITE sip:voicemail@c.example;target=sip%3A4155550999%40c.example;cause=486 SIP/2.0",
+			"INVITE sip:REDACTED@c.example;target=REDACTED;cause=486 SIP/2.0"},
+		{"INVITE tel:102;phone-context=+1-415-555-0999 SIP/2.0", "INVITE tel:REDACTED;phone-context=REDACTED SIP/2.0"},
+		{"INVITE sip:4155550999@4155550777@c.example:5060;user=phone SIP/2.0", "INVITE sip:REDACTED@c.example:5060;user=phone SIP/2.0"},
+		{"INVITE sip:4155550999 SIP/2.0", "INVITE sip:REDACTED SIP/2.0"},
+		{"INVITE 4155550999 SIP/2.0", "INVITE REDACTED SIP/2.0"},
+		// No user, so nothing to hide.
+		{"OPTIONS * SIP/2.0", "OPTIONS * SIP/2.0"},
+		{"REGISTER sip:c.example SIP/2.0", "REGISTER sip:c.example SIP/2.0"},
+		{"OPTIONS sips:[2001:db8::1]:5061;transport=tcp SIP/2.0", "OPTIONS sips:[2001:db8::1]:5061;transport=tcp SIP/2.0"},
+		// A response has no URI.
+		{"SIP/2.0 302 Moved to sip:c.example;x=%41", "SIP/2.0 302 Moved to sip:c.example;x=%41"},
+	} {
+		ev := event()
+		ev.RawSIP = c.in + "\r\nX: 1\r\n\r\n"
+		if got := strings.Split(Redact(ev, nil).RawSIP, "\r\n")[0]; got != c.want {
+			t.Errorf("\n  in %s\n got %s\nwant %s", c.in, got, c.want)
+		}
+	}
+}
+
+// A switch can build the Call-ID from the called number in any form, with
+// more digits in front of it or behind it.
+func TestRedactHidesTheCalledNumberInACallID(t *testing.T) {
+	const national = "4155550123"
+	for _, c := range []struct{ to, in, want string }{
+		{"+1" + national, national + "-1700000000@pbx.example", "REDACTED@pbx.example"},
+		{"+1" + national, national + ".1700000000@pbx.example", "REDACTED@pbx.example"},
+		{"+1" + national, national + "-1@pbx.example", "REDACTED@pbx.example"},
+		{"+1" + national, national + "_1700000000@pbx.example", "REDACTED_1700000000@pbx.example"},
+		{"+1" + national, "1700000000-1" + national + "-22@pbx.example", "REDACTED@pbx.example"},
+		{national, "1" + national + "-1700000000@pbx.example", "REDACTED@pbx.example"},
+		{"+1" + national, "5550123-1700000000@pbx.example", "REDACTED@pbx.example"},
+		// The national form of a UK number starts with a 0.
+		{"+447700900123", "07700900123-1700000000@pbx.example", "REDACTED@pbx.example"},
+		{"+1" + national, "4155550188-1700000000@pbx.example", "4155550188-1700000000@pbx.example"},
+	} {
+		ev := event()
+		ev.To, ev.CallID = c.to, c.in
+		ev.RawSIP = "INVITE sip:c.example SIP/2.0\r\nCall-ID: " + c.in + "\r\n\r\n"
+		out := Redact(ev, nil)
+		if out.CallID != c.want || !strings.Contains(out.RawSIP, "\r\nCall-ID: "+c.want+"\r\n") {
+			t.Errorf("to %s, Call-ID %s\n got %s and %q\nwant %s", c.to, c.in, out.CallID, out.RawSIP, c.want)
 		}
 	}
 }
