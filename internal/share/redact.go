@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -20,6 +21,9 @@ import (
 
 // Redacted is the placeholder that replaces the called party everywhere.
 const Redacted = "REDACTED"
+
+// maxRawSIP is the most raw SIP that CallerAPI takes with one event.
+const maxRawSIP = 64 * 1024
 
 // Event is the shape Falcon sends. Field names are the wire format.
 type Event struct {
@@ -130,7 +134,7 @@ var (
 	// uriStart matches sip:user@host, sip:host, tel:number or a bare number.
 	// A number can also stand where the host belongs, as in <sip:4155550123>.
 	uriStart = regexp.MustCompile(`(?is)^\s*(?:(sips?:)(?:([^<>"]*@)|` + number + `[\w.-]*)?` +
-		`((?:[\w.-]+|\[[\da-f:.]+\])(?::\d{1,5}\b)?)?|(tel:)[^;<>?,"\s]*|` + number + `)`)
+		`(?:([\w.-]+|\[[\da-f:.]+\])(:\d{1,5}\b)?)?|(tel:)[^;<>?,"\s]*|` + number + `)`)
 	// params matches ;name and ;name=value. sipParams also matches the
 	// ?name=value&name=value that only a sip URI has.
 	params    = regexp.MustCompile(`(?s)^(?:` + param + `)*`)
@@ -290,9 +294,9 @@ func (s scrubber) sip(raw string) string {
 		case droppedHeaders[canon]:
 			out = append(out, strings.TrimSpace(name)+": "+Redacted)
 		case calledPartyHeaders[canon]:
-			// The rewrite keeps the host and the parameters. A host can hold
-			// the called number, and both can hold a called user that is a
-			// name. The pass over the result still has to run.
+			// The rewrite keeps the host and the parameters. Both can hold a
+			// called user that is a name, so the pass over the result still
+			// has to run.
 			out = append(out, strings.TrimSpace(name)+": "+s.text(redactValues(value)))
 		case canon == "content-length":
 			out = append(out, strings.TrimSpace(name)+": 0")
@@ -300,7 +304,14 @@ func (s scrubber) sip(raw string) string {
 			out = append(out, s.text(line))
 		}
 	}
-	return strings.Join(out, "\r\n") + "\r\n\r\n"
+	// The rewrite can make a message longer. JSON does too: it writes each
+	// byte that is not UTF-8 as U+FFFD, which is three bytes.
+	const end = "\r\n\r\n"
+	msg := strings.ToValidUTF8(strings.Join(out, "\r\n"), "\uFFFD")
+	if len(msg) > maxRawSIP-len(end) {
+		msg = strings.ToValidUTF8(msg[:maxRawSIP-len(end)], "")
+	}
+	return msg + end
 }
 
 func unfold(lines []string) []string {
@@ -319,15 +330,23 @@ func unfold(lines []string) []string {
 	return strings.Split(b.String(), "\n")
 }
 
-// redactStartLine rewrites the Request-URI of a request. A response passes,
-// and so does the * of OPTIONS.
+// redactStartLine rewrites the Request-URI of a request: all text between the
+// method and the version, because a broken URI can hold a space. A response
+// passes, and so does the * of OPTIONS.
 func redactStartLine(line string) string {
 	parts := strings.Fields(line)
-	if len(parts) < 3 || strings.HasPrefix(parts[0], "SIP/") || parts[1] == "*" {
+	if len(parts) == 0 || strings.EqualFold(parts[0], "SIP/2.0") {
 		return line
 	}
-	parts[1] = redactURI(parts[1])
-	return strings.Join(parts, " ")
+	method, rest, version := redactParams(parts[0]), parts[1:], ""
+	if n := len(rest) - 1; n >= 0 && strings.EqualFold(rest[n], "SIP/2.0") {
+		rest, version = rest[:n], " "+rest[n]
+	}
+	uri := strings.Join(rest, " ")
+	if uri != "" && uri != "*" {
+		uri = redactURI(uri)
+	}
+	return strings.TrimSpace(method+" "+uri) + version
 }
 
 // redactValues rewrites every value of a called-party header, for example
@@ -364,7 +383,7 @@ func redactURI(uri string) string {
 	if m == nil {
 		return Redacted
 	}
-	user, host, rest := m[2], m[3], uri[len(m[0]):]
+	user, host, port, rest := m[2], m[3], m[4], uri[len(m[0]):]
 	keep := params
 	if m[1] != "" {
 		keep = sipParams
@@ -374,16 +393,18 @@ func redactURI(uri string) string {
 		user = Redacted + "@"
 	} else if strings.TrimSpace(rest[len(kept):]) != "" {
 		// Broken text: the host and the parameters can be part of a user.
-		host, kept = Redacted, ""
-	} else if !strings.ContainsAny(host, ".:") {
+		host, port, kept = Redacted, "", ""
+	} else if !strings.ContainsAny(host+port, ".:") {
 		// sip:alice is more likely a user than a host.
 		host = Redacted
 	}
-	if strings.Trim(host, "0123456789-:") == "" {
-		// Digits only is more likely a number than a host.
-		host = Redacted
+	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err != nil &&
+		(len(digits(host)) >= 7 || strings.Trim(host, "0123456789-") == "") {
+		// Digits only, or seven digits outside an IP address, are more
+		// likely a number than a host.
+		host, port = Redacted, ""
 	}
-	return m[1] + m[4] + user + host + redactParams(kept)
+	return m[1] + m[5] + user + host + port + redactParams(kept)
 }
 
 // redactParams takes parameters that params or sipParams matched. A quoted or

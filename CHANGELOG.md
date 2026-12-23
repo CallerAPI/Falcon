@@ -29,6 +29,11 @@ Security
   It also replaces the called number without its country code when more
   digits follow it, as in a Call-ID made of the number and a timestamp.
   Before, both were sent as they were. Upgrade if your switch sends them.
+- Telemetry redacts a Request-URI that is not valid SIP, such as one with
+  a space in it or with no `SIP/2.0` behind it. In the Request-URI and in
+  the forwarding headers it replaces a host that holds seven or more
+  digits and is not an IP address. Before, a number there was sent as it
+  was. The SIP of one event is cut at 64 KB, the most CallerAPI takes.
 
 Changed
 

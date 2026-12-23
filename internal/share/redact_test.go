@@ -2,6 +2,7 @@ package share
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -253,10 +254,14 @@ func TestRedactHidesEveryForwardedNumber(t *testing.T) {
 		// A host of digits only is more likely a number.
 		{"Diversion: <sip:415@5550991>;reason=away, <sip:415@555-0991:5060>, <sip:415@203.0.113.9>, <sip:415@pbx1>",
 			"Diversion: <sip:REDACTED@REDACTED>;reason=away, <sip:REDACTED@REDACTED>, <sip:REDACTED@203.0.113.9>, <sip:REDACTED@pbx1>"},
+		{"Diversion: <sip:415@102>, <sip:415@1-02>, <sip:102:5060>", "Diversion: <sip:REDACTED@REDACTED>, <sip:REDACTED@REDACTED>, <sip:REDACTED>"},
+		// So is a host with seven digits. An IP address stays.
+		{"Diversion: <sip:415@415.555.0999>, <sip:415@5550999.c.example:5060>, <sip:415@[4155550999]>",
+			"Diversion: <sip:REDACTED@REDACTED>, <sip:REDACTED@REDACTED>, <sip:REDACTED@REDACTED>"},
+		{"Diversion: <sip:415@203.0.113.9:5060>, <sip:415@[2001:db8::1234:5678]>, <sip:415@sbc123456.c.example:5060>",
+			"Diversion: <sip:REDACTED@203.0.113.9:5060>, <sip:REDACTED@[2001:db8::1234:5678]>, <sip:REDACTED@sbc123456.c.example:5060>"},
 		// A folded header is one header.
 		{"Diversion: " + a + ";reason=away,\r\n  " + b + "\r\n\t;reason=busy", "Diversion: " + hidden + ";reason=away, " + hidden + " ;reason=busy"},
-		// The called number in a host goes in the pass over the result.
-		{"To: <sip:alice@4155550123.c.example>;tag=b2", "To: <sip:REDACTED@REDACTED.c.example>;tag=b2"},
 	} {
 		ev := event()
 		ev.RawSIP = "INVITE sip:4155550123@c.example SIP/2.0\r\n" + c.in + "\r\n\r\n"
@@ -275,12 +280,29 @@ func TestRedactRequestURI(t *testing.T) {
 		{"INVITE sip:4155550999@4155550777@c.example:5060;user=phone SIP/2.0", "INVITE sip:REDACTED@c.example:5060;user=phone SIP/2.0"},
 		{"INVITE sip:4155550999 SIP/2.0", "INVITE sip:REDACTED SIP/2.0"},
 		{"INVITE 4155550999 SIP/2.0", "INVITE REDACTED SIP/2.0"},
+		{"INVITE sip:alice@4155550999.c.example SIP/2.0", "INVITE sip:REDACTED@REDACTED SIP/2.0"},
+		{"INVITE sip:4155550999@c.example?x=&y=1 SIP/2.0", "INVITE sip:REDACTED@c.example?x=&y=1 SIP/2.0"},
+		// A broken line: all text between the method and the version is the URI.
+		{"INVITE sip:4155550999@c.example 4155550777\tJane  sip/2.0", "INVITE sip:REDACTED@c.example sip/2.0"},
+		{"INVITE sip:4155550999@c.example 4155550777", "INVITE sip:REDACTED@c.example"},
+		{"INVITE sip:4155550999@c.example", "INVITE sip:REDACTED@c.example"},
+		{"INVITE sip:alice:1234 Jane SIP/2.0", "INVITE sip:REDACTED SIP/2.0"},
+		{"INVITE sip:4155550999@c.example SIP/2.04155550777", "INVITE sip:REDACTED@c.example"},
+		{"OPTIONS * 4155550999 SIP/2.0", "OPTIONS REDACTED SIP/2.0"},
+		{"4155550999 4155550777 SIP/2.0", "REDACTED REDACTED SIP/2.0"},
+		{"4155550999", "REDACTED"},
+		{"SIP/2.04155550999 sip:4155550777@c.example", "SIP/REDACTED sip:REDACTED@c.example"},
+		{"INVITE SIP/2.0", "INVITE SIP/2.0"},
 		// No user, so nothing to hide.
+		{"OPTIONS *", "OPTIONS *"},
+		{"OPTIONS sip:pbx1:5060 SIP/2.0", "OPTIONS sip:pbx1:5060 SIP/2.0"},
 		{"OPTIONS * SIP/2.0", "OPTIONS * SIP/2.0"},
 		{"REGISTER sip:c.example SIP/2.0", "REGISTER sip:c.example SIP/2.0"},
 		{"OPTIONS sips:[2001:db8::1]:5061;transport=tcp SIP/2.0", "OPTIONS sips:[2001:db8::1]:5061;transport=tcp SIP/2.0"},
 		// A response has no URI.
 		{"SIP/2.0 302 Moved to sip:c.example;x=%41", "SIP/2.0 302 Moved to sip:c.example;x=%41"},
+		{"sip/2.0 200 OK", "sip/2.0 200 OK"},
+		{"SIP/2.0 302 Moved to 4155550123", "SIP/2.0 302 Moved to REDACTED"},
 	} {
 		ev := event()
 		ev.RawSIP = c.in + "\r\nX: 1\r\n\r\n"
@@ -304,7 +326,13 @@ func TestRedactHidesTheCalledNumberInACallID(t *testing.T) {
 		{"+1" + national, "5550123-1700000000@pbx.example", "REDACTED@pbx.example"},
 		// The national form of a UK number starts with a 0.
 		{"+447700900123", "07700900123-1700000000@pbx.example", "REDACTED@pbx.example"},
+		// Punctuation inside the last seven digits.
+		{"+1" + national, "415-555-0123-1700000000@pbx.example", "REDACTED@pbx.example"},
+		{"+1" + national, "(415) 555 0123@pbx.example", "(REDACTED@pbx.example"},
 		{"+1" + national, "4155550188-1700000000@pbx.example", "4155550188-1700000000@pbx.example"},
+		// Six equal digits are not enough, and a number of six is not hidden.
+		{"+1" + national, "4156550123-1700000000@pbx.example", "4156550123-1700000000@pbx.example"},
+		{"550123", "550123-1700000000@pbx.example", "550123-1700000000@pbx.example"},
 	} {
 		ev := event()
 		ev.To, ev.CallID = c.to, c.in
@@ -312,6 +340,34 @@ func TestRedactHidesTheCalledNumberInACallID(t *testing.T) {
 		out := Redact(ev, nil)
 		if out.CallID != c.want || !strings.Contains(out.RawSIP, "\r\nCall-ID: "+c.want+"\r\n") {
 			t.Errorf("to %s, Call-ID %s\n got %s and %q\nwant %s", c.to, c.in, out.CallID, out.RawSIP, c.want)
+		}
+	}
+}
+
+func TestUnfold(t *testing.T) {
+	got := unfold([]string{"  INVITE x", "", "X: 1", "", "\t 2", "Y: 3"})
+	if want := []string{"  INVITE x", "X: 1 2", "Y: 3"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// CallerAPI refuses an event with more than 64 KB of raw SIP. It counts what
+// it reads from the JSON.
+func TestRedactCapsTheRawSIP(t *testing.T) {
+	for name, header := range map[string]string{
+		"each % grows":           "Diversion: <sip:a@c.example" + strings.Repeat(";%", 8000) + ">",
+		"each bad byte grows":    "X: " + strings.Repeat("\xffa", 20000),
+		"a character at the cut": "X: " + strings.Repeat("\U0001F600", 16380),
+	} {
+		ev := event()
+		ev.RawSIP = "INVITE sip:a@c.example SIP/2.0\r\n" + header + "\r\n\r\n"
+		body, _ := json.Marshal(Redact(ev, nil))
+		var got Event
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(got.RawSIP); n > 64*1024 || n < 64*1024-3 || !strings.HasSuffix(got.RawSIP, "\r\n\r\n") {
+			t.Errorf("%s: %d bytes that end in %q", name, n, got.RawSIP[n-8:])
 		}
 	}
 }

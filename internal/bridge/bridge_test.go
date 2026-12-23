@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1265,14 +1266,11 @@ func TestFASMonitorRecordsRingbackAfterAnswer(t *testing.T) {
 	if row.FAS != "ringback" || row.FASAction != "observed" || row.FASMS < 1500 || row.FASMS > 2800 {
 		t.Fatalf("row %+v detail %s", row, row.FASDetail)
 	}
-	ev, _, _ := h.db.EventByCallID(context.Background(), callID)
-	found := false
-	for _, r := range ev.Reasons {
-		found = found || r.Code == "fas_ringback"
-	}
-	if !found {
-		t.Fatalf("fas reason not on the event: %+v", ev.Reasons)
-	}
+	// The bridge writes the reason after the row.
+	waitFor(t, "the fas reason on the event", 5*time.Second, func() bool {
+		ev, _, _ := h.db.EventByCallID(context.Background(), callID)
+		return slices.ContainsFunc(ev.Reasons, func(r score.Reason) bool { return r.Code == "fas_ringback" })
+	})
 }
 
 func TestFASEnforceFailsAFalseAnswerBackToTheSwitch(t *testing.T) {

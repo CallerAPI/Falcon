@@ -6,18 +6,25 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/callerapi/falcon/internal/score"
 	"github.com/callerapi/falcon/internal/store"
 )
 
-// forwardedNumber matches a number left as a URI user in a header that names
-// a subscriber. It keeps its own header list, so it does not trust redact.go.
-var forwardedNumber = regexp.MustCompile(`(?im)^[ \t]*(?:to|t|p-called-party-id|diversion|history-info|referred-by|b)[ \t]*:.*(?:sips?:\+?\d{7,}@|tel:\+?\d{7,})`)
+// forwardedNumber matches a number left as a URI user or in a host in a header
+// that names a subscriber. It keeps its own header list, so it does not trust
+// redact.go.
+var forwardedNumber = regexp.MustCompile(`(?im)^[ \t]*(?:to|t|p-called-party-id|diversion|history-info|referred-by|b)[ \t]*:.*(?:sips?:\+?\d{7,}@|tel:\+?\d{7,}|REDACTED@[\w.[-]*\d{7})`)
+
+var longNumber = regexp.MustCompile(`\d{7}`)
+
+// digitRun matches digits with the punctuation people put between them.
+var digitRun = regexp.MustCompile(`\d(?:[-. ()]*\d){6,}`)
 
 // FuzzRedact holds the invariants that matter: whatever the SIP looks like,
-// the called number's digits never appear in the shared payload, and no
-// forwarding header keeps a number in a URI.
+// the called number's digits never appear in the shared payload, no
+// forwarding header keeps a number in a URI, and no request line keeps one.
 func FuzzRedact(f *testing.F) {
 	f.Add(invite, "+14155550123", "+13125550188")
 	f.Add("INVITE sip:4155550123@x SIP/2.0\r\nTo: 4155550123\r\nX: 14155550123;tel:+1-415-555-0123\r\n\r\n", "4155550123", "+13125550188")
@@ -36,6 +43,15 @@ func FuzzRedact(f *testing.F) {
 	f.Add("0\r\nb: <sip:4155550999@x>\r\n\r\n", "", "")
 	// A stray quote hides the comma between the values.
 	f.Add("0\r\nDiversion: 5\" <sip:4155550999@x>, 6\" <sip:4155550777@x>\r\n\r\n", "", "")
+	// Punctuation inside the last seven digits of the called number.
+	f.Add("415-555-0123-1700000000@x", "4155550123", "")
+	// Request lines that are not valid SIP, and a number in a host.
+	f.Add("INVITE sip:4155550999@x 4155550777 SIP/2.0", "", "")
+	f.Add("INVITE sip:4155550999@x", "", "")
+	f.Add("4155550999 4155550777", "4155550777", "")
+	f.Add("INVITE sip:a@4155550999.x SIP/2.0\r\nb: <sip:a@[4155550999]>", "", "")
+	// A response keeps its text. The digit pass takes the 2.0 with it.
+	f.Add("SIP/2.0 4155550123x4155550999", "4155550123", "")
 	// Scheme words, stray quotes and <> around a name.
 	f.Add("Grand Hotel: Paris, Tel:5551234", "", "")
 	f.Add(`<sip:a@x>;x="sip:1", sip:b@x`, "", "")
@@ -59,13 +75,23 @@ func FuzzRedact(f *testing.F) {
 		}
 		// The last seven digits stand for every form of the number, with or
 		// without its country code.
-		if called := digits(to); len(called) >= 7 && strings.Contains(strings.Join(fields, "\n"), called[len(called)-7:]) {
-			t.Fatalf("called digits %q leaked:\n%q", called, fields)
+		if called := digits(to); len(called) >= 7 {
+			for _, run := range digitRun.FindAllString(strings.Join(fields, "\n"), -1) {
+				if strings.Contains(digits(run), called[len(called)-7:]) {
+					t.Fatalf("called digits %q leaked:\n%q", called, fields)
+				}
+			}
 		}
 		if out.To != Redacted {
 			t.Fatalf("to = %q", out.To)
 		}
-		_, headers, _ := strings.Cut(out.RawSIP, "\r\n")
+		if len(out.RawSIP) > 64*1024 || !utf8.ValidString(out.RawSIP) {
+			t.Fatalf("raw SIP has %d bytes or is not UTF-8: %q", len(out.RawSIP), out.RawSIP)
+		}
+		start, headers, _ := strings.Cut(out.RawSIP, "\r\n")
+		if longNumber.MatchString(start) && !strings.EqualFold(strings.Fields(raw)[0], "SIP/2.0") {
+			t.Fatalf("number in the request line leaked: %q", start)
+		}
 		if leak := forwardedNumber.FindString(headers); leak != "" {
 			t.Fatalf("forwarded number leaked: %q", leak)
 		}
