@@ -269,9 +269,12 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 	}
 	s.mu.Unlock()
+	// All at once: a caller that never sent its ACK takes 5 seconds.
+	var ends sync.WaitGroup
 	for _, c := range calls {
-		c.hangup("shutdown")
+		ends.Go(func() { c.hangup(endShutdown) })
 	}
+	ends.Wait()
 	s.wg.Wait()
 	drained := make(chan struct{})
 	go func() { s.setups.Wait(); close(drained) }()
@@ -410,14 +413,17 @@ func outboundIP(target string) string {
 	return host
 }
 
-func (s *Server) register(c *call, ids ...string) {
+// register makes a call known by these ids. It returns false once shutdown
+// has read the list of calls.
+func (s *Server) register(c *call, ids ...string) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, id := range ids {
 		if id != "" {
 			s.byID[id] = c
 		}
 	}
-	s.mu.Unlock()
+	return !s.closing
 }
 
 func (s *Server) unregister(ids ...string) {

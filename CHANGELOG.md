@@ -105,7 +105,14 @@ Fixed
   clean-up after the upgrade deletes them.
 - The call bridge stores a hangup of the caller as ended by the caller,
   also when it reads the BYE before the ACK. Before, such a call could be
-  stored as ended by Falcon.
+  stored as ended by Falcon. The far end now gets one BYE for it, not two,
+  and the caller gets none.
+- A BYE ends a bridged call only when its tags fit the call. Before, the
+  Call-ID was enough. A proxy that rings two phones can pass on a BYE from
+  the phone that lost.
+- A stop of Falcon hangs up all bridged calls at once. Before, each caller
+  that had not sent its ACK held up the calls after it for 5 seconds, and a
+  call that came in at that moment could keep Falcon from stopping.
 - A new call no longer waits while Falcon reads its own statistics or
   stores other calls. The alert check every minute, the dashboard, and the
   exports have a database connection of their own, and so have the reads
@@ -179,8 +186,9 @@ Fixed
   drop every call it carried. When the far end had rung first, Falcon kept
   running, but the caller stayed up for 32 seconds with nobody on the
   line. Upgrade if you run `FALCON_SIP_MODE=bridge`.
-- A stop of Falcon after it received a far end's answer and before it sent
-  its ACK no longer leaves that far end up.
+- A stop of Falcon or a cancel of the caller while a far end answers no
+  longer leaves that far end up. One case is open: a far end that answers
+  Falcon's CANCEL with `481` stays up until it ends the call by itself.
 
 - Restart cleanup waits for the SIP socket. In 0.9.43 it sent its BYEs
   before sipgo served the socket, so sipgo tried to bind port 5060 again

@@ -184,6 +184,8 @@ type call struct {
 	done       chan struct{}
 	finalizing sync.WaitGroup
 	callerBye  atomic.Bool // the caller sent a BYE
+	byeB       sync.Mutex  // held while a BYE to the far end is open
+	byeSent    bool        // under byeB: the far end got its BYE
 }
 
 // later runs one database write of this call after the ones before it, so
@@ -271,7 +273,13 @@ func (c *call) run() {
 		c.row.From = f.Address.User
 	}
 	c.row.To = c.aReq.Recipient.User
-	s.register(c, c.id)
+	wait, stopWait := context.WithTimeout(context.Background(), ringTimeout)
+	c.stopRing = stopWait
+	if !s.register(c, c.id) {
+		// Falcon stops, and Serve can have missed this call.
+		c.hangup(endShutdown)
+		return
+	}
 
 	bReq, err := c.buildB()
 	if err != nil {
@@ -293,10 +301,6 @@ func (c *call) run() {
 		c.row.ID = id
 		c.mu.Unlock()
 	})
-	wait, stopWait := context.WithTimeout(context.Background(), ringTimeout)
-	c.mu.Lock()
-	c.stopRing = stopWait
-	c.mu.Unlock()
 	key := loopKey(c.row.From, bReq.Recipient.User)
 	s.markPending(key, c)
 	b, err := s.dua.WriteInvite(s.base(), bReq)
@@ -329,16 +333,9 @@ func (c *call) run() {
 	s.clearPending(key)
 	select {
 	case <-callerGone:
-		// The caller cancelled. The transaction layer answered 487. A far
-		// end that answered at the same moment is hung up, not left up.
+		// The caller cancelled. The transaction layer answered 487.
 		stopWait()
-		if err == nil {
-			c.mu.Lock()
-			c.answered, c.answerAt = true, time.Now()
-			c.mu.Unlock()
-			_ = b.Ack(s.base())
-			c.hangupB()
-		}
+		c.dropAnswer()
 		c.mu.Lock()
 		c.status = 487
 		c.mu.Unlock()
@@ -346,17 +343,8 @@ func (c *call) run() {
 		return
 	case <-c.done:
 		// Falcon ended the call while the far end rang: a shutdown or a
-		// limit. Teardown cancelled the outbound leg. A far end that
-		// answered at the same moment is hung up, not left up.
-		if err == nil {
-			c.mu.Lock()
-			c.answered, c.answerAt = true, time.Now()
-			c.mu.Unlock()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = b.Ack(ctx)
-			cancel()
-			c.hangupB()
-		}
+		// limit. Teardown cancelled the outbound leg.
+		c.dropAnswer()
 		return
 	default:
 	}
@@ -373,6 +361,7 @@ func (c *call) run() {
 			}
 		}
 		c.finalA(status, nil)
+		c.dropAnswer()
 		c.teardown(endFailed)
 		return
 	}
@@ -396,6 +385,22 @@ func (c *call) run() {
 		return
 	}
 	c.connect()
+}
+
+// dropAnswer hangs up a far end that answered a call Falcon gave up. Its
+// 200 can cross Falcon's CANCEL. WaitAnswer then keeps the 200 and returns
+// an error.
+func (c *call) dropAnswer() {
+	if res := c.b.InviteResponse; res == nil || !res.IsSuccess() {
+		return
+	}
+	c.mu.Lock()
+	c.answered, c.answerAt = true, time.Now()
+	c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = c.b.Ack(ctx)
+	c.hangupB()
 }
 
 // buildB writes the INVITE back to the switch, or to a route's target,
@@ -545,7 +550,12 @@ func (c *call) connect() {
 		// first also ends the wait for the ACK. Hang up here too: a BYE
 		// from before Falcon's ACK could not end the far end.
 		why := endCaller
-		if !c.callerBye.Load() {
+		if errors.Is(err, sip.ErrTransactionCanceled) {
+			// The caller cancelled first. It got 487, and never this 200.
+			c.mu.Lock()
+			c.connected, c.status = false, 487
+			c.mu.Unlock()
+		} else if !c.callerBye.Load() {
 			why = endFalcon
 			log.Printf("falcon bridge: caller did not confirm %s: %v", c.id, err)
 		}
@@ -698,6 +708,10 @@ func (c *call) ack(req *sip.Request, tx sip.ServerTransaction) {
 // end up after the caller hangs up is the false answer the bridge exists
 // to prevent.
 func (c *call) bye(req *sip.Request, tx sip.ServerTransaction) {
+	if !c.inDialog(req) {
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
+		return
+	}
 	switch callIDOf(req) {
 	case c.id:
 		// Before ReadBye, because that ends the wait in connect.
@@ -719,6 +733,46 @@ func (c *call) bye(req *sip.Request, tx sip.ServerTransaction) {
 	}
 }
 
+// inDialog reports whether a BYE belongs to its leg. sipgo does not compare
+// the tags. When a proxy rings two phones and both answer, the BYE of the
+// second one has the Call-ID of the call that is up.
+func (c *call) inDialog(req *sip.Request) bool {
+	theirs, ours := tagsOf(req)
+	if callIDOf(req) == c.id {
+		caller, falcon := tagsOf(c.a.InviteRequest)
+		return theirs == caller && ours == falcon && req.CSeq().SeqNo >= c.a.InviteRequest.CSeq().SeqNo
+	}
+	if falcon, _ := tagsOf(c.b.InviteRequest); ours != falcon {
+		return false
+	}
+	if !c.isAnswered() {
+		return true // The tag of the far end is not known yet.
+	}
+	_, farEnd := tagsOf(c.b.InviteResponse)
+	return theirs == farEnd
+}
+
+// tagsOf returns the From and the To tag of a message. RFC 3261 allows
+// "; TAG = x", and sipgo keeps the spaces and the case. A BYE refused for
+// that would leave a call up.
+func tagsOf(m sip.Message) (from, to string) {
+	tag := func(params sip.HeaderParams) string {
+		for _, p := range params {
+			if strings.EqualFold(strings.TrimSpace(p.K), "tag") {
+				return strings.TrimSpace(p.V)
+			}
+		}
+		return ""
+	}
+	if h := m.From(); h != nil {
+		from = tag(h.Params)
+	}
+	if h := m.To(); h != nil {
+		to = tag(h.Params)
+	}
+	return from, to
+}
+
 // hangup ends both legs: timeout, length limit, shutdown, or a failed ACK.
 func (c *call) hangup(why string) {
 	c.finalA(503, nil)
@@ -733,7 +787,9 @@ func (c *call) hangupA() {
 	c.mu.Lock()
 	connected := c.connected
 	c.mu.Unlock()
-	if !connected {
+	// A caller that hung up gets no BYE. sipgo would send one when it reads
+	// the ACK of the caller after its BYE.
+	if !connected || c.callerBye.Load() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -751,10 +807,19 @@ func (c *call) hangupA() {
 	_ = c.a.Bye(ctx)
 }
 
+// hangupB hangs up a far end that answered, with one BYE. None can go out
+// before Falcon's ACK, so a hangup that comes earlier leaves it to a later
+// one. The lock makes a second hangup wait for the end of the first BYE.
 func (c *call) hangupB() {
 	if !c.isAnswered() {
 		return
 	}
+	c.byeB.Lock()
+	defer c.byeB.Unlock()
+	if c.byeSent || c.b.LoadState() != sip.DialogStateConfirmed {
+		return
+	}
+	c.byeSent = true
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = c.b.Bye(ctx)
@@ -803,7 +868,8 @@ func (c *call) finish() {
 		if t.IsZero() {
 			return 0
 		}
-		return int(t.Sub(c.started) / time.Millisecond)
+		// 0 means never: a call with EndMS 0 counts as still up.
+		return max(1, int(t.Sub(c.started)/time.Millisecond))
 	}
 	row.RingMS, row.AnswerMS, row.ConnectMS, row.EndMS = ms(c.ringAt), ms(c.answerAt), ms(c.connectAt), ms(c.endAt)
 	row.EndedBy, row.Status, row.Codec, row.FASAction = c.endedBy, c.status, c.codec, c.fasAction

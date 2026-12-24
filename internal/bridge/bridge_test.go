@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"log"
 	"math"
 	"math/rand"
 	"net"
@@ -60,10 +61,16 @@ func (f *fakeScreen) Screen(ctx context.Context, req httpapi.ScreenRequest) (sco
 type fakeControls struct {
 	mode, fasMode string
 	carryAll      bool
+	beforeConnect func() // runs between Falcon's ACK and its answer to the caller
 }
 
-func (c fakeControls) Mode(context.Context) string         { return c.mode }
-func (c fakeControls) FASMode(context.Context) string      { return c.fasMode }
+func (c fakeControls) Mode(context.Context) string { return c.mode }
+func (c fakeControls) FASMode(context.Context) string {
+	if c.beforeConnect != nil {
+		c.beforeConnect()
+	}
+	return c.fasMode
+}
 func (c fakeControls) Sampling(context.Context) (int, int) { return 0, 0 }
 func (c fakeControls) CarryAll(context.Context) bool       { return c.carryAll }
 
@@ -100,9 +107,19 @@ type options struct {
 	carryAll   bool
 	direction  string
 	calls      func(*store.SQLite) CallLog
+
+	beforeConnect func()
 }
 
 var portBase = 43000
+
+// nextPorts moves portBase to the next 200 RTP ports. It starts again before
+// 65535, so that one process can run the tests many times.
+func nextPorts() {
+	if portBase += 200; portBase > 65000 {
+		portBase = 43000
+	}
+}
 
 func newHarness(t *testing.T, o options) *harness {
 	t.Helper()
@@ -129,14 +146,14 @@ func newHarness(t *testing.T, o options) *harness {
 	if o.calls != nil {
 		calls = o.calls(db)
 	}
-	portBase += 200
+	nextPorts()
 	br, err := New(Config{
 		Listen: "127.0.0.1:0", Peers: o.peers, MediaIP: "127.0.0.1",
 		RTPPortMin: portBase, RTPPortMax: portBase + 199, MaxCalls: 20,
 		MaxDuration: time.Hour, RTPTimeout: o.rtpTimeout, ScreenTimeout: time.Second,
 		RecordingsDir: h.dir, RecordMax: 120, FASHold: 1500 * time.Millisecond, FASMaxRingback: 2 * time.Second,
 		PassStatus: 503, Direction: o.direction, Version: "test", InstallID: "0123456789abcdef",
-	}, h.screen, fakeControls{mode: o.mode, fasMode: o.fasMode, carryAll: o.carryAll}, h.sink, calls)
+	}, h.screen, fakeControls{mode: o.mode, fasMode: o.fasMode, carryAll: o.carryAll, beforeConnect: o.beforeConnect}, h.sink, calls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,6 +193,7 @@ type fakeSwitch struct {
 	dua   *sipgo.DialogUA
 	conn  net.PacketConn
 	onB   func(in *inbound)
+	onBye func(bye *sip.Request) // runs before the switch answers a BYE
 	legBs chan *inbound
 	byes  chan *sip.Request
 	mu    sync.Mutex
@@ -229,6 +247,9 @@ func newFakeSwitch(t *testing.T) *fakeSwitch {
 		}
 	})
 	srv.OnBye(func(req *sip.Request, tx sip.ServerTransaction) {
+		if sw.onBye != nil {
+			sw.onBye(req)
+		}
 		sw.mu.Lock()
 		b, a := sw.dlgB[callIDOf(req)], sw.dlgA[callIDOf(req)]
 		sw.mu.Unlock()
@@ -253,6 +274,25 @@ func (sw *fakeSwitch) close() {
 
 // call sends leg A to the bridge. It returns the dialog and the responses.
 func (sw *fakeSwitch) call(ctx context.Context, bridge string, rtpPort int, extra ...sip.Header) (*sipgo.DialogClientSession, []int, error) {
+	dlg, err := sw.invite(ctx, bridge, rtpPort, extra...)
+	if err != nil {
+		return nil, nil, err
+	}
+	var codes []int
+	var mu sync.Mutex
+	err = dlg.WaitAnswer(ctx, sipgo.AnswerOptions{OnResponse: func(res *sip.Response) error {
+		mu.Lock()
+		codes = append(codes, res.StatusCode)
+		mu.Unlock()
+		return nil
+	}})
+	mu.Lock()
+	defer mu.Unlock()
+	return dlg, append([]int(nil), codes...), err
+}
+
+// invite sends the INVITE of leg A.
+func (sw *fakeSwitch) invite(ctx context.Context, bridge string, rtpPort int, extra ...sip.Header) (*sipgo.DialogClientSession, error) {
 	host, portText, _ := net.SplitHostPort(bridge)
 	port, _ := strconv.Atoi(portText)
 	req := sip.NewRequest(sip.INVITE, sip.Uri{Scheme: "sip", User: "+14155550100", Host: host, Port: port})
@@ -268,22 +308,12 @@ func (sw *fakeSwitch) call(ctx context.Context, bridge string, rtpPort int, extr
 	req.SetBody(sdpFor(rtpPort))
 	dlg, err := sw.dua.WriteInvite(ctx, req)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	sw.mu.Lock()
 	sw.dlgA[callIDOf(req)] = dlg
 	sw.mu.Unlock()
-	var codes []int
-	var mu sync.Mutex
-	err = dlg.WaitAnswer(ctx, sipgo.AnswerOptions{OnResponse: func(res *sip.Response) error {
-		mu.Lock()
-		codes = append(codes, res.StatusCode)
-		mu.Unlock()
-		return nil
-	}})
-	mu.Lock()
-	defer mu.Unlock()
-	return dlg, append([]int(nil), codes...), err
+	return dlg, nil
 }
 
 func sdpFor(port int) []byte {
@@ -401,8 +431,6 @@ func answerWith(rtpPort int, ring bool) func(in *inbound) {
 			_ = in.dlg.Respond(180, "Ringing", nil)
 			time.Sleep(100 * time.Millisecond)
 		}
-		// A row stores whole milliseconds, and the tests want them above 0.
-		time.Sleep(2 * time.Millisecond)
 		_ = in.dlg.RespondSDP(sdpFor(rtpPort))
 	}
 }
@@ -521,43 +549,194 @@ func TestBridgeHangsUpTheCallerWhenTheFarEndLeaves(t *testing.T) {
 	waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(callIDOf(dlgA.InviteRequest)).EndedBy == endCallee })
 }
 
+// answered sets up a call whose caller has not sent its ACK.
+func (h *harness) answered(ctx context.Context) (*sipgo.DialogClientSession, *call) {
+	h.t.Helper()
+	h.sw.onB = answerWith(30002, false)
+	dlgA, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return dlgA, h.ringing()
+}
+
 // sipgo can read the caller's BYE before its ACK. The caller ended the call
 // then too, not Falcon.
 func TestCallerByeBeforeItsAckIsACallerHangup(t *testing.T) {
 	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
-	h.sw.onB = answerWith(30002, false)
-	for range 20 {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		dlgA, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := dlgA.Do(ctx, sip.NewRequest(sip.BYE, dlgA.InviteResponse.Contact().Address)); err != nil {
-			t.Fatalf("caller bye: %v", err)
-		}
-		h.wantBye((<-h.sw.legBs).req)
-		callID := callIDOf(dlgA.InviteRequest)
-		waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(callID).EndMS > 0 })
-		if by := h.mediaRow(callID).EndedBy; by != endCaller {
-			t.Fatalf("ended by %s", by)
-		}
-		cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	dlgA, c := h.answered(ctx)
+	// This holds ReadBye after it ended the wait for the ACK in connect.
+	c.aTx.OnTerminate(func(string, error) { <-c.done })
+	if _, err := dlgA.Do(ctx, sip.NewRequest(sip.BYE, dlgA.InviteResponse.Contact().Address)); err != nil {
+		t.Fatalf("caller bye: %v", err)
+	}
+	h.wantBye(c.b.InviteRequest)
+	waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
+	if by := h.mediaRow(c.id).EndedBy; by != endCaller {
+		t.Fatalf("ended by %s", by)
 	}
 }
 
-// With no ACK and no BYE, Falcon ends the call.
+// The far end gets one BYE for a caller that hung up, also when it refuses
+// that BYE. The caller gets none, also when its ACK is read last.
+func TestCallerByeBeforeItsAckSendsOneBye(t *testing.T) {
+	for _, refuses := range []bool{false, true} {
+		h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		arrived, confirm := make(chan string, 8), make(chan struct{})
+		h.sw.onBye = func(bye *sip.Request) {
+			if refuses {
+				h.sw.mu.Lock()
+				delete(h.sw.dlgB, callIDOf(bye)) // The switch answers 481.
+				h.sw.mu.Unlock()
+			}
+			arrived <- callIDOf(bye)
+			<-confirm
+		}
+		dlgA, c := h.answered(ctx)
+		if _, err := dlgA.Do(ctx, sip.NewRequest(sip.BYE, dlgA.InviteResponse.Contact().Address)); err != nil {
+			t.Fatalf("caller bye: %v", err)
+		}
+		got := []string{<-arrived}
+		c.ack(c.aReq, nil) // The ACK of a caller has the CSeq of its INVITE.
+		time.Sleep(100 * time.Millisecond)
+		close(confirm)
+		time.Sleep(300 * time.Millisecond)
+		for len(arrived) > 0 {
+			got = append(got, <-arrived)
+		}
+		if !slices.Equal(got, []string{c.bID}) {
+			t.Fatalf("refuses %v: BYEs on %v, want one on the far end %s (caller %s)", refuses, got, c.bID, c.id)
+		}
+	}
+}
+
+// With no ACK and no BYE of this dialog, Falcon ends the call.
 func TestCallerThatNeverSendsItsAckIsHungUpByFalcon(t *testing.T) {
 	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
-	h.sw.onB = answerWith(30002, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	dlgA, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
-	if err != nil {
-		t.Fatal(err)
+	dlgA, c := h.answered(ctx)
+	invite, ok := dlgA.InviteRequest, dlgA.InviteResponse
+	if code := h.strayBye(ctx, invite.From().Params, ok.To().Params, c.id, 0); code != 481 {
+		t.Fatalf("a BYE from before the INVITE got %d", code)
 	}
-	h.ringing().aTx.Terminate() // Falcon can not send its 200 again.
+	c.aTx.Terminate() // Falcon can not send its 200 again.
+	h.wantBye(invite)
+	waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
+	if by := h.mediaRow(c.id).EndedBy; by != endFalcon {
+		t.Fatalf("ended by %s", by)
+	}
+}
+
+// strayBye sends a BYE with these tags and returns the answer of Falcon.
+func (h *harness) strayBye(ctx context.Context, from, to sip.HeaderParams, callID string, cseq uint32) int {
+	h.t.Helper()
+	addr := h.br.UDPAddr().(*net.UDPAddr)
+	uri := sip.Uri{Scheme: "sip", User: "falcon", Host: addr.IP.String(), Port: addr.Port}
+	bye, id := sip.NewRequest(sip.BYE, uri), sip.CallIDHeader(callID)
+	bye.AppendHeader(&sip.FromHeader{Address: uri, Params: from.Clone()})
+	bye.AppendHeader(&sip.ToHeader{Address: uri, Params: to.Clone()})
+	bye.AppendHeader(&id)
+	bye.AppendHeader(&sip.CSeqHeader{SeqNo: cseq, MethodName: sip.BYE})
+	res, err := h.sw.cli.Do(ctx, bye)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return res.StatusCode
+}
+
+// A proxy can ring two phones, and the BYE of the one that lost has the
+// Call-ID of the call that is up. Only the tags tell them apart.
+func TestByeOfAnotherDialogDoesNotEndTheCall(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	dlgA, c := h.answered(ctx)
+	_ = dlgA.Ack(ctx)
+	other := sip.NewParams()
+	other.Add("tag", "other")
+	caller, falconA := dlgA.InviteRequest.From().Params, dlgA.InviteResponse.To().Params
+	farEnd, falconB := c.b.InviteResponse.To().Params, c.b.InviteRequest.From().Params
+	for _, leg := range []struct {
+		name, callID string
+		from, to     sip.HeaderParams
+	}{
+		{"caller, wrong From tag", c.id, other, falconA},
+		{"caller, wrong To tag", c.id, caller, other},
+		{"caller, no To tag", c.id, caller, sip.NewParams()},
+		{"far end, wrong From tag", c.bID, other, falconB},
+		{"far end, wrong To tag", c.bID, farEnd, other},
+	} {
+		if code := h.strayBye(ctx, leg.from, leg.to, leg.callID, 1<<30); code != 481 || h.br.Active() != 1 {
+			t.Fatalf("%s: got %d, %d calls up", leg.name, code, h.br.Active())
+		}
+	}
+	if code := h.strayBye(ctx, farEnd, falconB, c.bID, 1<<30); code != 200 {
+		t.Fatalf("the BYE of the far end got %d", code)
+	}
 	h.wantBye(dlgA.InviteRequest)
-	waitFor(t, "row closed", 5*time.Second, func() bool { return h.mediaRow(callIDOf(dlgA.InviteRequest)).EndedBy == endFalcon })
+}
+
+// The far end has no tag of its own before its answer, but its BYE must name
+// the tag of Falcon.
+func TestByeWhileTheFarEndRings(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	h.sw.onB = func(in *inbound) { <-in.dlg.Context().Done() }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
+		result <- err
+	}()
+	c := h.ringing()
+	other := sip.HeaderParams{{K: "tag", V: "other"}}
+	if code := h.strayBye(ctx, other, other, c.bID, 1<<30); code != 481 || h.br.Active() != 1 {
+		t.Fatalf("a BYE of another dialog got %d, %d calls up", code, h.br.Active())
+	}
+	if code := h.strayBye(ctx, other, c.b.InviteRequest.From().Params, c.bID, 1<<30); code != 200 {
+		t.Fatalf("the BYE of the far end got %d", code)
+	}
+	var dr *sipgo.ErrDialogResponse
+	if err := <-result; !errors.As(err, &dr) || dr.Res.StatusCode != 480 {
+		t.Fatalf("want 480, got %v", err)
+	}
+}
+
+// A peer can write the tags of its BYE in another way than those of its
+// INVITE or its answer. That BYE must end the call.
+func TestByeWithItsTagsWrittenAnotherWay(t *testing.T) {
+	for _, params := range []string{";tag=x", "; tag=x", ";TAG=x", ";tag = x", ";tag=x ;a=b", ";a=b; Tag=x"} {
+		m, err := sip.ParseMessage([]byte("BYE sip:falcon@127.0.0.1 SIP/2.0\r\nFrom: <sip:a@127.0.0.1>" + params +
+			"\r\nTo: <sip:b@127.0.0.1>" + strings.ReplaceAll(params, "x", "y") + "\r\nContent-Length: 0\r\n\r\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if from, to := tagsOf(m); from != "x" || to != "y" {
+			t.Errorf("%q: read as %q and %q", params, from, to)
+		}
+	}
+	for _, leg := range []string{"caller", "far end"} {
+		h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		dlgA, c := h.answered(ctx)
+		_ = dlgA.Ack(ctx)
+		id, other := c.id, c.b.InviteRequest
+		theirs, ours := tagsOf(dlgA.InviteResponse)
+		if leg == "far end" {
+			id, other = c.bID, dlgA.InviteRequest
+			ours, theirs = tagsOf(c.b.InviteResponse)
+		}
+		if code := h.strayBye(ctx, sip.HeaderParams{{K: " TAG ", V: theirs}}, sip.HeaderParams{{K: " TAG ", V: ours}}, id, 1<<30); code != 200 {
+			t.Fatalf("the BYE of the %s got %d", leg, code)
+		}
+		h.wantBye(other)
+	}
 }
 
 // A far end may hang up right after its answer, while Falcon still answers
@@ -663,18 +842,324 @@ func TestFarEndThatAnswersAStoppedCallIsHungUp(t *testing.T) {
 	}
 }
 
+// crossingFarEnd is a far end that rings, and whose 200 crosses Falcon's
+// CANCEL. It returns the requests that arrive.
+func (h *harness) crossingFarEnd() <-chan *sip.Request {
+	h.t.Helper()
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = conn.Close() })
+	if _, err := h.db.PutRoute(context.Background(), store.Route{Prefix: "+1415", Label: "far end", Carry: store.CarryAll, Target: conn.LocalAddr().String()}); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.br.ReloadRoutes(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+	got := make(chan *sip.Request, 16)
+	go func() {
+		var invite *sip.Request
+		seen := map[sip.RequestMethod]bool{}
+		for {
+			buf := make([]byte, 4096)
+			n, from, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			m, _ := sip.ParseMessage(buf[:n])
+			req, ok := m.(*sip.Request)
+			if !ok || seen[req.Method] {
+				continue // A busy machine can make Falcon repeat a request.
+			}
+			seen[req.Method] = true
+			answer := func(req *sip.Request, code int, body []byte) {
+				_, _ = conn.WriteToUDP([]byte(sip.NewResponseFromRequest(req, code, "Answer", body).String()), from)
+			}
+			switch req.Method {
+			case sip.INVITE:
+				invite = req
+				invite.To().Params.Add("tag", "far")
+				answer(invite, 180, nil)
+			case sip.CANCEL:
+				answer(invite, 200, sdpFor(30002))
+				answer(req, 200, nil)
+			case sip.BYE:
+				answer(req, 200, nil)
+			}
+			got <- req
+		}
+	}()
+	return got
+}
+
+// A far end can answer while Falcon's CANCEL is on its way. It gets an ACK
+// and a BYE, whoever gave the call up.
+func TestFarEndWhoseAnswerCrossesTheCancelIsHungUp(t *testing.T) {
+	for name, giveUp := range map[string]func(h *harness, c *call, hangUp func()){
+		"caller cancels": func(_ *harness, _ *call, hangUp func()) { hangUp() },
+		"Falcon stops":   func(h *harness, _ *call, _ func()) { h.cancel() },
+		"loop":           func(_ *harness, c *call, _ func()) { c.abortLoop() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, options{action: score.ActionAllow})
+			atFarEnd := h.crossingFarEnd()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			rings := make(chan struct{}, 1)
+			go func() {
+				dlgA, err := h.sw.invite(ctx, h.bridgeAddr(), 30000)
+				if err == nil {
+					_ = dlgA.WaitAnswer(ctx, sipgo.AnswerOptions{OnResponse: func(res *sip.Response) error {
+						if res.StatusCode == 180 {
+							rings <- struct{}{}
+						}
+						return nil
+					}})
+				}
+			}()
+			var c *call
+			for _, want := range []sip.RequestMethod{sip.INVITE, sip.CANCEL, sip.ACK, sip.BYE} {
+				select {
+				case req := <-atFarEnd:
+					if req.Method != want {
+						t.Fatalf("the far end got %s, want %s", req.Method, want)
+					}
+					if want == sip.INVITE {
+						<-rings
+						c = h.br.lookup(callIDOf(req))
+						giveUp(h, c, cancel)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatalf("the far end got no %s", want)
+				}
+			}
+			waitFor(t, "row closed", 3*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
+			if rows, err := h.db.LiveCalls(context.Background()); err != nil || len(rows) != 0 {
+				t.Errorf("%d calls still saved as live, %v", len(rows), err)
+			}
+		})
+	}
+}
+
+// A caller can cancel after the far end answered and before Falcon's 200.
+// That is a cancelled call, and the caller gets no BYE for it.
+func TestCallerCancelsJustBeforeItsAnswer(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	answer := make(chan struct{})
+	h.sw.onB = func(in *inbound) {
+		<-answer
+		_ = in.dlg.RespondSDP(sdpFor(30002))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan *sipgo.DialogClientSession, 1)
+	go func() {
+		dlgA, _, _ := h.sw.call(ctx, h.bridgeAddr(), 30000)
+		result <- dlgA
+	}()
+	c := h.ringing()
+	c.mu.Lock() // Falcon can not act on the CANCEL, and not go on with the 200.
+	cancel()
+	<-result
+	close(answer)
+	waitFor(t, "the answer", 3*time.Second, func() bool { return c.b.LoadState() == sip.DialogStateEstablished })
+	time.Sleep(20 * time.Millisecond)
+	c.mu.Unlock()
+	h.wantBye(c.b.InviteRequest)
+	waitFor(t, "row closed", 2*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
+	if row := h.mediaRow(c.id); row.EndedBy != endCaller || row.Status != 487 {
+		t.Fatalf("row %+v", row)
+	}
+	select {
+	case bye := <-h.sw.byes:
+		t.Fatalf("one more BYE, on %s", callIDOf(bye))
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// The far end or Falcon can end a call in the moment Falcon answers the
+// caller. Wherever connect comes in, no leg stays up.
+func TestCallThatEndsWhileTheCallerIsAnswered(t *testing.T) {
+	for _, by := range []string{endCallee, endLimit} {
+		for turns := range 5 {
+			acked, goOn := make(chan struct{}), make(chan struct{})
+			h := newHarness(t, options{action: score.ActionAllow, carryAll: true, beforeConnect: func() { close(acked); <-goOn }})
+			farEnd := make(chan *inbound, 1)
+			h.sw.onB = func(in *inbound) {
+				_ = in.dlg.RespondSDP(sdpFor(30002))
+				farEnd <- in
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			result := make(chan error, 1)
+			var dlgA *sipgo.DialogClientSession
+			go func() {
+				var err error
+				dlgA, _, err = h.sw.call(ctx, h.bridgeAddr(), 30000)
+				result <- err
+			}()
+			c := h.ringing()
+			<-acked
+			in := <-farEnd
+			end := func() { c.hangup(endLimit) }
+			if by == endCallee {
+				end = func() { _ = in.dlg.Bye(ctx) }
+			}
+			takeTurns(&c.mu, turns, end, func() { close(goOn) })
+			var dr *sipgo.ErrDialogResponse
+			if err := <-result; err == nil {
+				_ = dlgA.Ack(ctx)
+				h.wantBye(dlgA.InviteRequest)
+			} else if !errors.As(err, &dr) {
+				t.Fatalf("ended by %s, connect after %d turns: the caller got no answer: %v", by, turns, err)
+			}
+			waitFor(t, "far end down", 3*time.Second, func() bool { return in.dlg.LoadState() == sip.DialogStateEnded })
+			waitFor(t, "row closed", 3*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
+			cancel()
+		}
+	}
+}
+
+// The caller can hang up between the answer of the far end and Falcon's ACK.
+// No BYE can go out then, so a later one must.
+func TestCallerByeBeforeFalconsAckHangsUpTheFarEnd(t *testing.T) {
+	for turns := range 4 {
+		h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+		answer := make(chan struct{})
+		h.sw.onB = func(in *inbound) {
+			<-answer
+			_ = in.dlg.RespondSDP(sdpFor(30002))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		go func() { _, _, _ = h.sw.call(ctx, h.bridgeAddr(), 30000) }()
+		c := h.ringing()
+		code := make(chan int, 1)
+		takeTurns(&c.mu, turns, func() { close(answer) }, func() {
+			code <- h.strayBye(ctx, c.aReq.From().Params, c.a.InviteRequest.To().Params, c.id, 1<<30)
+		})
+		if got := <-code; got != 200 {
+			t.Fatalf("the caller's BYE got %d", got)
+		}
+		h.wantBye(c.b.InviteRequest)
+	}
+}
+
+// takeTurns runs first until it had the lock turns+1 times, and lets second
+// have it next. A mutex is handed over in order once a waiter that waited
+// 1 ms woke up and did not get it.
+func takeTurns(mu *sync.Mutex, turns int, first, second func()) {
+	const parked = 5 * time.Millisecond
+	mu.Lock()
+	go first()
+	time.Sleep(parked)
+	queue := func(next func()) {
+		go next()
+		time.Sleep(parked)
+		mu.Unlock()
+		if mu.TryLock() {
+			time.Sleep(parked)
+			mu.Unlock()
+		}
+	}
+	for range turns {
+		mine := make(chan struct{})
+		queue(func() { mu.Lock(); close(mine) })
+		<-mine
+		time.Sleep(parked)
+	}
+	queue(second)
+}
+
+// A stop hangs up all calls at once. One far end that does not answer its
+// BYE takes 5 seconds, and must not keep the others up.
+func TestStopHangsUpAllCallsAtOnce(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	arrived, confirm := make(chan string, 8), make(chan struct{})
+	h.sw.onBye = func(bye *sip.Request) { arrived <- callIDOf(bye); <-confirm }
+	want := map[string]bool{}
+	for range 3 {
+		dlgA, c := h.answered(ctx)
+		_ = dlgA.Ack(ctx)
+		want[c.bID] = true
+	}
+	h.cancel()
+	timeout := time.After(3 * time.Second)
+	for len(want) > 0 {
+		select {
+		case id := <-arrived:
+			delete(want, id)
+		case <-timeout:
+			t.Fatalf("%d far ends got no BYE while another one is slow", len(want))
+		}
+	}
+	close(confirm)
+}
+
+// stopOn is a process log that stops Falcon when it gets a line, and waits
+// until the stop has read the list of calls.
+type stopOn struct {
+	line string
+	h    *harness
+}
+
+func (s stopOn) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), s.line) {
+		s.h.cancel()
+		for s.h.br.track(&s.h.br.setups) {
+			s.h.br.setups.Done()
+			time.Sleep(time.Millisecond)
+		}
+	}
+	return len(p), nil
+}
+
+// A stop can come between the count of a call and its place in the list of
+// calls. The call must end all the same, or the stop waits for it.
+func TestStopEndsACallThatIsNotListedYet(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	h.sw.onB = func(in *inbound) { <-in.dlg.Context().Done() }
+	// No folder for recordings, so Falcon logs a line at the right moment.
+	if err := os.WriteFile(h.dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := log.Writer()
+	log.SetOutput(stopOn{"recording off", h})
+	defer log.SetOutput(prev)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
+	var dr *sipgo.ErrDialogResponse
+	if !errors.As(err, &dr) || dr.Res.StatusCode != 503 {
+		t.Fatalf("want 503, got %v", err)
+	}
+	select {
+	case <-h.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the stop waits for the call")
+	}
+}
+
 // ringing waits for leg B at the far end and returns its call.
 func (h *harness) ringing() (c *call) {
 	h.t.Helper()
-	in := <-h.sw.legBs
-	waitFor(h.t, "leg B", 3*time.Second, func() bool { c = h.br.lookup(callIDOf(in.req)); return c != nil })
+	select {
+	case in := <-h.sw.legBs:
+		waitFor(h.t, "leg B", 3*time.Second, func() bool { c = h.br.lookup(callIDOf(in.req)); return c != nil })
+	case <-time.After(5 * time.Second):
+		h.t.Fatal("the far end got no call")
+	}
 	return c
 }
 
 // wantBye waits for the BYE on the leg of this INVITE.
 func (h *harness) wantBye(invite *sip.Request) {
 	h.t.Helper()
-	timeout := time.After(3 * time.Second)
+	// A caller that sends no ACK gets it after up to 4.5 seconds, when sipgo
+	// repeats its 200 for the second time.
+	timeout := time.After(6 * time.Second)
 	for {
 		select {
 		case bye := <-h.sw.byes:
@@ -712,6 +1197,9 @@ func TestBridgeCancelsTheFarEndWhenTheCallerCancels(t *testing.T) {
 		t.Fatal("the far end kept ringing after the caller cancelled")
 	}
 	waitFor(t, "active zero", 5*time.Second, func() bool { return h.br.Active() == 0 })
+	if len(h.sw.byes) != 0 {
+		t.Fatal("a far end that never answered got a BYE")
+	}
 }
 
 func TestBridgePassesCleanCallsBeforeAnswer(t *testing.T) {
@@ -972,6 +1460,28 @@ func TestNoCallIsSavedAfterItEnded(t *testing.T) {
 	}
 }
 
+// The store reads 0 as never, and keeps a call with EndMS 0 out of the
+// export for four hours.
+func TestCallShorterThanAMillisecondHasEnded(t *testing.T) {
+	db, err := store.OpenSQLite(filepath.Join(t.TempDir(), "falcon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv := &Server{calls: db, byID: map[string]*call{}}
+	now := time.Now()
+	c := &call{s: srv, id: "short", started: now.Add(time.Minute), row: store.MediaCall{CallID: "short", StartedAt: now}, done: make(chan struct{})}
+	if c.row.ID, err = db.InsertMediaCall(context.Background(), c.row); err != nil {
+		t.Fatal(err)
+	}
+	srv.wg.Add(1)
+	c.teardown(endCallee)
+	srv.wg.Wait()
+	if row, _, err := db.MediaCallByCallID(context.Background(), "short"); err != nil || row.EndMS != 1 || row.AnswerMS != 0 {
+		t.Fatalf("row %+v, %v", row, err)
+	}
+}
+
 // A crash leaves calls up on the switch. The next start hangs them up on
 // both legs from what Falcon saved when the call was answered.
 func TestRestartHangsUpCallsACrashLeftUp(t *testing.T) {
@@ -992,7 +1502,7 @@ func TestRestartHangsUpCallsACrashLeftUp(t *testing.T) {
 		return len(rows) == 1 && rows[0].AOK != ""
 	})
 
-	portBase += 200
+	nextPorts()
 	restarted, err := New(Config{
 		Listen: "127.0.0.1:0", Peers: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, MediaIP: "127.0.0.1",
 		RTPPortMin: portBase, RTPPortMax: portBase + 199, MaxCalls: 20, MaxDuration: time.Hour,
