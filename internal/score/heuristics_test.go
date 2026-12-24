@@ -154,6 +154,38 @@ func TestAnonymousWithoutPAI(t *testing.T) {
 	}
 }
 
+// A call with privacy hides From and carries the number in P-Asserted-Identity,
+// often in Remote-Party-ID too. That is no mismatch. A number in From is.
+func TestHiddenCallerIDIsNoMismatch(t *testing.T) {
+	const number, other = "+14155550100", "+14155550101"
+	for _, tc := range []struct{ from, pai, want string }{
+		{"anonymous", number, "missing_identity"},
+		{"restricted", number, "missing_identity"},
+		{"anonymous", "", "anonymous_from_no_pai,missing_identity"},
+		{other, number, "from_pai_mismatch,from_rpid_mismatch,privacy_id_spoof,missing_identity"},
+	} {
+		res := testEngine().Score(sipmsg.Snapshot{
+			Method: "INVITE", FromRaw: tc.from, FromUser: tc.from, PAIUser: tc.pai, RPIDUser: number,
+			Privacy: "id", CallID: "x", UserAgent: "X", MaxForwards: 70, HasSDP: true,
+		}, Enrichment{})
+		if got := res.Headers["X-Falcon-Reasons"]; got != tc.want {
+			t.Errorf("From %s, asserted %q: reasons %s, want %s", tc.from, tc.pai, got, tc.want)
+		}
+	}
+}
+
+func TestNotOwnedReasonNamesTheCheckedNumber(t *testing.T) {
+	const number, other = "+14155550100", "+14155550101"
+	en := Enrichment{Direction: "outbound", Customer: &CustomerCtx{ID: "acme", Known: true, HasDIDs: true}}
+	for from, want := range map[string]string{"anonymous": "hidden caller ID " + number, other: other} {
+		res := testEngine().Score(sipmsg.Snapshot{FromUser: from, PAIUser: number}, en)
+		got := res.Reasons[len(res.Reasons)-1].Detail
+		if got != "Customer acme presented "+want+", which is not in its number list" {
+			t.Errorf("From %s: %s", from, got)
+		}
+	}
+}
+
 func hasCode(res Result, code string) bool {
 	for _, r := range res.Reasons {
 		if r.Code == code {

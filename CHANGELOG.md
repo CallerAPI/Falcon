@@ -158,6 +158,11 @@ Fixed
 - A customer can hide its caller ID. When From is anonymous, the caller ID
   check reads the number in `P-Asserted-Identity`. Before, the check
   rejected every hidden call. It still rejects one with no number there.
+- A hidden caller ID no longer scores as a mismatch with the number in
+  `P-Asserted-Identity` or `Remote-Party-ID`. Before, such a call was
+  flagged, and the default profile could challenge or reject it.
+- When the caller ID check rejects a hidden call, the reason names the
+  number from `P-Asserted-Identity`. The webhook does not change.
 
 - The bridge logs less from the SIP library. A line keeps only the
   transport, the local address, the network, the method, the duration,

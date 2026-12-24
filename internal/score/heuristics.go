@@ -246,10 +246,11 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 	if IsAnonymous(from) && s.PAIUser == "" {
 		add("anonymous_from_no_pai", "identity", "Anonymous From without P-Asserted-Identity", 25)
 	}
-	if numbersDiffer(from, s.PAIUser) {
+	// A hidden caller ID names no number, so it does not contradict one.
+	if !IsAnonymous(from) && numbersDiffer(from, s.PAIUser) {
 		add("from_pai_mismatch", "identity", "From user does not match P-Asserted-Identity", 35)
 	}
-	if numbersDiffer(from, s.RPIDUser) {
+	if !IsAnonymous(from) && numbersDiffer(from, s.RPIDUser) {
 		add("from_rpid_mismatch", "identity", "From user does not match Remote-Party-ID", 20)
 	}
 	if hasPrivacyID(s.Privacy) && !IsAnonymous(from) && s.PAIUser != "" && numbersDiffer(from, s.PAIUser) {
@@ -394,7 +395,11 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 	// platform is what regulators fine. Nothing else in the message can
 	// argue with it.
 	if en.Direction == "outbound" && en.Customer != nil && en.Customer.Known && en.Customer.HasDIDs && !en.Customer.OwnsCaller {
-		add("caller_id_not_owned", "outbound", fmt.Sprintf("Customer %s presented %s, which is not in its number list", en.Customer.ID, from), 100)
+		presented := from
+		if IsAnonymous(from) && s.PAIUser != "" {
+			presented = "hidden caller ID " + s.PAIUser
+		}
+		add("caller_id_not_owned", "outbound", fmt.Sprintf("Customer %s presented %s, which is not in its number list", en.Customer.ID, presented), 100)
 		hardBlock = true
 		if blockSource == "" {
 			blockSource = "caller_id"

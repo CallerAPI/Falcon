@@ -423,6 +423,7 @@ func TestHiddenCallerIDIsCheckedByItsAssertedNumber(t *testing.T) {
 		reject          bool
 	}{
 		{"hidden, own number", "anonymous", own, false},
+		{"hidden with another word, own number", "restricted", own, false},
 		{"hidden, number of someone else", "anonymous", foreign, true},
 		{"hidden, no number at all", "anonymous", "", true},
 		{"number of someone else in From, own number asserted", foreign, own, true},
@@ -439,6 +440,9 @@ func TestHiddenCallerIDIsCheckedByItsAssertedNumber(t *testing.T) {
 	dir, cc := srv.direction(context.Background(), ScreenRequest{}, sipmsg.Snapshot{FromUser: "anonymous", PAIUser: own})
 	if dir != "outbound" || cc == nil || cc.ID != "acme" {
 		t.Errorf("no customer named by the switch: direction %q customer %+v", dir, cc)
+	}
+	if _, cc := srv.direction(context.Background(), ScreenRequest{}, sipmsg.Snapshot{FromUser: foreign, PAIUser: own}); cc != nil {
+		t.Errorf("number of someone else in From, no customer named by the switch: customer %+v", cc)
 	}
 }
 

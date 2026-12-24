@@ -291,6 +291,9 @@ curl -X PUT -H 'X-Falcon-Token: ...' -H 'Content-Type: application/json' \
   http://127.0.0.1:8090/v1/customers
 ```
 
+Falcon does not add a country code. Step 5 of
+[Outbound calls](#outbound-calls) says how to write each number.
+
 Mark outbound calls with `direction: "outbound"` and `customer: "acme"`
 (or the `X-Direction` and `X-Customer` headers on a raw SIP post; the
 adapters read `falcon_direction` and `falcon_customer` channel variables).
@@ -300,6 +303,8 @@ Then:
   (`caller_id_not_owned`, SIP 603, `X-Falcon-Block: caller_id`) and the
   webhook fires at once with `customer_id`, `calling_number`, the
   customer's numbers, and `suggested_action`.
+- For a hidden caller ID, Falcon checks the number in
+  `P-Asserted-Identity`. Without it, Falcon rejects the call.
 - Every call from the customer carries the account label, so Calls,
   alerts, and the traceback pack can be filtered by customer.
 - The alert watcher pages when a customer's reject rate crosses
@@ -735,8 +740,8 @@ Falcon through the switch's carrier routing.
      list, so Falcon rejects the call.
    - Make the switch remove `X-Falcon-Customer` and `X-Falcon-Direction`
      from the calls your customers send. Falcon trusts both: it uses the
-     first `X-Falcon-Customer`, and it does not check a call marked
-     `inbound`.
+     first `X-Falcon-Customer`, and it does not check the caller ID of a
+     call marked `inbound`.
    - For a hidden caller ID, make the switch send the customer's number
      in `P-Asserted-Identity`. Without it, Falcon rejects the call.
 
