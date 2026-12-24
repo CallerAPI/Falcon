@@ -19,7 +19,7 @@ BRIDGE_DB="$(mktemp -d)/bridge.db"
 export FALCON_TOKEN="$TOKEN"
 
 # A Falcon build carries its release. VERSION defaults to the latest public tag.
-VERSION="${VERSION:-$(git ls-remote --tags --refs --sort=-v:refname https://github.com/CallerAPI/Falcon.git 'v*' 2>/dev/null | head -1 | sed 's#.*refs/tags/v##')}"
+VERSION="${VERSION:-$(git ls-remote --tags --refs --sort=-v:refname https://github.com/CallerAPI/Falcon.git 'v*' 2>/dev/null | sed -n '1s#.*refs/tags/v##p')}"
 if [ -z "$VERSION" ] || [ "$VERSION" = "dev" ]; then
   echo "set VERSION to the release, for example VERSION=\$(make -s version)"
   exit 1
