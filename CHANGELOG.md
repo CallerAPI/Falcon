@@ -94,6 +94,15 @@ Changed
 
 Fixed
 
+- The hourly clean-up works in steps of 1,000 calls and stores new calls in
+  between, until nothing expired is left. It does not read again what it has
+  blanked. Before, it had one minute for all of it, and new calls waited to
+  be stored until it was done. With 1,440,000 expired calls, one hour at 400
+  per second, it deleted none in our test, new calls waited up to 62 seconds,
+  and some were not stored. With many stored calls a lower rate can reach the
+  minute too. If a `falcon janitor` line in your log ends with `context
+  deadline exceeded`, expired calls are still in the database, and the first
+  clean-up after the upgrade deletes them.
 - The call bridge stores a hangup of the caller as ended by the caller,
   also when it reads the BYE before the ACK. Before, such a call could be
   stored as ended by Falcon.

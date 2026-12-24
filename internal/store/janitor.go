@@ -31,25 +31,27 @@ type Retention struct {
 func Janitor(ctx context.Context, s Store, current func() Retention) {
 	run := func() {
 		r := current()
-		cctx, cancel := context.WithTimeout(ctx, time.Minute)
-		defer cancel()
 		if r.RawSIP > 0 {
-			n, err := s.ScrubRawSIP(cctx, time.Now().Add(-r.RawSIP))
+			n, err := s.ScrubRawSIP(ctx, time.Now().Add(-r.RawSIP))
 			if err != nil {
 				log.Printf("falcon janitor: scrub: %v", err)
-			} else if n > 0 {
+			}
+			if n > 0 {
 				log.Printf("falcon janitor: scrubbed raw SIP from %d events older than %s", n, r.RawSIP)
 			}
 		}
 		if r.Events > 0 {
-			n, err := s.Prune(cctx, time.Now().Add(-r.Events))
+			n, err := s.Prune(ctx, time.Now().Add(-r.Events))
 			if err != nil {
 				log.Printf("falcon janitor: prune: %v", err)
-			} else if n > 0 {
+			}
+			if n > 0 {
 				log.Printf("falcon janitor: pruned %d events older than %s", n, r.Events)
 			}
 		}
 		if r.Recordings > 0 && r.RecordingsDir != "" {
+			cctx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
 			if n := pruneRecordings(cctx, s, r); n > 0 {
 				log.Printf("falcon janitor: deleted %d recordings older than %s", n, r.Recordings)
 			}

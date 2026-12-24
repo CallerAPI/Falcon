@@ -195,8 +195,12 @@ func TestReadsUseTheFileAfterReplaceFile(t *testing.T) {
 		t.Fatalf("before: %d and %d calls", a, b)
 	}
 	calls, reports := s.calls, s.reports
+	s.scrubbed.Store(1)
 	if err := s.ReplaceFile(src, path); err != nil {
 		t.Fatal(err)
+	}
+	if s.scrubbed.Load() != 0 {
+		t.Error("the clean-up skips calls of the new file")
 	}
 	if calls.Ping() == nil || reports.Ping() == nil {
 		t.Error("a connection to the old file is still open")

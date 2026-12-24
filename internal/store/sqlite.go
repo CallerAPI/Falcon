@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/callerapi/falcon/internal/lists"
@@ -37,6 +38,10 @@ type SQLite struct {
 	// queue itself.
 	flushMu, queueMu sync.Mutex
 	queue            []queued
+
+	// scrubbed is the time up to which raw SIP is blanked, so that a round
+	// does not read those events again. The first round reads all.
+	scrubbed atomic.Int64
 }
 
 func OpenSQLite(path string) (*SQLite, error) {
@@ -61,6 +66,7 @@ func (s *SQLite) open(path string) error {
 	}
 	db.SetMaxOpenConns(1)
 	s.db = db
+	s.scrubbed.Store(0)
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		s.db = nil
@@ -327,10 +333,10 @@ func (s *SQLite) addColumnIfMissing(table, column, typ string) error {
 
 // Insert stores one event at once. Queue is cheaper when many arrive.
 func (s *SQLite) Insert(ctx context.Context, ev Event) (int64, error) {
-	return insertEvent(ctx, s.db, ev)
+	return s.insertEvent(ctx, s.db, ev)
 }
 
-func insertEvent(ctx context.Context, db interface {
+func (s *SQLite) insertEvent(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, ev Event) (int64, error) {
 	if ev.ReceivedAt.IsZero() {
@@ -370,6 +376,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 
 	if err != nil {
 		return 0, err
 	}
+	s.scrubFrom(ev.ReceivedAt.Unix())
 	return res.LastInsertId()
 }
 
@@ -926,24 +933,67 @@ func (s *SQLite) MarkExported(ctx context.Context, ids []int64) error {
 	return err
 }
 
-// Prune deletes events older than before and returns the count.
-func (s *SQLite) Prune(ctx context.Context, before time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM events WHERE received_unix < ?`, before.UTC().Unix())
+// cleanupBatch is how many events the clean-up changes in one transaction.
+// New calls wait in the queue meanwhile, so it is short.
+const cleanupBatch = 1000
+
+// cleanup runs one batch. The time limit is for the batch and not for the
+// round, so a round ends when nothing is left, however much there was.
+func (s *SQLite) cleanup(ctx context.Context, stmt string, args ...any) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	res, err := s.db.ExecContext(ctx, stmt, args...)
 	if err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()
 }
 
-// ScrubRawSIP blanks the raw message on events older than before. The
-// decision, the score, and the reasons stay. Raw SIP carries subscriber
-// numbers in the clear and should not outlive its use.
-func (s *SQLite) ScrubRawSIP(ctx context.Context, before time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE events SET raw_sip = '' WHERE received_unix < ? AND raw_sip IS NOT NULL AND raw_sip != ''`, before.UTC().Unix())
-	if err != nil {
-		return 0, err
+// Prune deletes events older than before, the oldest first, and returns the
+// count, also when an error ends it early.
+func (s *SQLite) Prune(ctx context.Context, before time.Time) (int64, error) {
+	var total int64
+	for {
+		n, err := s.cleanup(ctx, `DELETE FROM events WHERE id IN (SELECT id FROM events WHERE received_unix < ? ORDER BY received_unix LIMIT ?)`,
+			before.UTC().Unix(), cleanupBatch)
+		total += n
+		if err != nil || n < cleanupBatch {
+			return total, err
+		}
 	}
-	return res.RowsAffected()
+}
+
+// ScrubRawSIP blanks the raw message on events older than before and returns
+// the count, also when an error ends it early. The decision, the score, and
+// the reasons stay. Raw SIP carries subscriber numbers in the clear and
+// should not outlive its use.
+func (s *SQLite) ScrubRawSIP(ctx context.Context, before time.Time) (int64, error) {
+	var total int64
+	end := before.UTC().Unix()
+	for from := s.scrubbed.Swap(end); from < end; {
+		// A batch ends with a whole second, so the next one starts after it.
+		var next, n int64
+		err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT received_unix + 1 FROM events
+WHERE received_unix >= ? AND received_unix < ? ORDER BY received_unix LIMIT 1 OFFSET ?), ?)`, from, end, cleanupBatch-1, end).Scan(&next)
+		if err == nil {
+			n, err = s.cleanup(ctx, `UPDATE events SET raw_sip = '' WHERE received_unix >= ? AND received_unix < ? AND raw_sip != ''`, from, next)
+		}
+		if err != nil {
+			s.scrubFrom(from)
+			return total, err
+		}
+		total, from = total+n, next
+	}
+	return total, nil
+}
+
+// scrubFrom makes the next ScrubRawSIP start at this time or earlier. Every
+// stored event calls it, because a fleet member that was away sends events
+// that are older than the last round.
+func (s *SQLite) scrubFrom(unix int64) {
+	for old := s.scrubbed.Load(); unix < old && !s.scrubbed.CompareAndSwap(old, unix); {
+		old = s.scrubbed.Load()
+	}
 }
 
 func (s *SQLite) Rules(ctx context.Context) ([]lists.Rule, error) {
@@ -1098,6 +1148,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 
 	if err != nil {
 		return 0, err
 	}
+	s.scrubFrom(ev.ReceivedAt.Unix())
 	return res.LastInsertId()
 }
 

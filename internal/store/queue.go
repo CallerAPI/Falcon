@@ -74,7 +74,7 @@ func (s *SQLite) insertBatch(batch []queued) error {
 	}
 	defer tx.Rollback()
 	for i := range batch {
-		if batch[i].ev.ID, err = insertEvent(ctx, tx, batch[i].ev); err != nil {
+		if batch[i].ev.ID, err = s.insertEvent(ctx, tx, batch[i].ev); err != nil {
 			return err
 		}
 	}
