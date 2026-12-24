@@ -17,9 +17,17 @@ type Batch struct {
 }
 
 type batchParty struct {
-	party
-	hours map[int64]*period
+	party // often counts the calls to a number in the whole file
+	hours map[int64]*batchHour
 	total period
+	// few is the parts without the calls that repeat in the whole file. The
+	// hours together have more of them: a few calls in each hour add up.
+	few [2]*Agg
+}
+
+type batchHour struct {
+	period
+	often repeats
 }
 
 // NewBatch returns an empty batch.
@@ -41,7 +49,7 @@ func (b *Batch) add(k [2]string, c Call, from, to uint64) {
 			b.Unsplit++
 			return
 		}
-		p = &batchParty{hours: map[int64]*period{}}
+		p = &batchParty{hours: map[int64]*batchHour{}}
 		p.customer, p.origin = k[0], k[1]
 		b.parties[k] = p
 	}
@@ -49,11 +57,26 @@ func (b *Batch) add(k [2]string, c Call, from, to uint64) {
 	if !c.At.IsZero() {
 		h = c.At.Unix() / 3600
 	}
-	if p.hours[h] == nil {
-		p.hours[h] = &period{}
+	x := p.hours[h]
+	if x == nil {
+		x = &batchHour{}
+		p.hours[h] = x
 	}
+	neighbor := isNeighbor(from, to)
 	next, walk := p.dialing(to, c)
-	p.hours[h].add(c, from, to, next, walk)
+	// One table is for this hour and one for the whole file, so no call in them
+	// gets too old, whatever the order of the records is.
+	const at = 1
+	x.add(c, from, to, neighbor, next, walk, x.often.few(neighbor, next, to, at))
+	for i, in := range p.often.few(neighbor, next, to, at) {
+		if !in {
+			continue
+		}
+		if p.few[i] == nil {
+			p.few[i] = &Agg{}
+		}
+		p.few[i].add(c, from, to, walk, neighbor)
+	}
 	if c.At.After(p.last) {
 		p.last = c.At
 	}
@@ -74,8 +97,9 @@ func (b *Batch) Results() []DayResult {
 	out := make([]DayResult, 0, len(b.parties))
 	for _, p := range b.parties {
 		for _, a := range p.hours {
-			p.total.merge(a)
+			p.total.merge(&a.period)
 		}
+		copy(p.total.part[parts:], p.few[:])
 		r := DayResult{Result: p.describe(&p.total, time.Time{}), ScoredCalls: p.total.all.Calls}
 		worst := int64(0)
 		for h, a := range p.hours {

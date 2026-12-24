@@ -3,6 +3,7 @@ package risk
 import (
 	"hash/maphash"
 	"math"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,11 @@ const (
 	Window     = slots * slotWidth
 	recentSize = 1024
 	trailSize  = 1024
+	oftenSize  = 256
+	// seldom is the most calls to one number in an hour that do not repeat.
+	// With MinCalls it draws the line at 50 numbers: fewer are the lines of a
+	// receiver, more are the people a dialer calls.
+	seldom     = 4
 	topCallers = 32
 	shards     = 64
 	perShard   = 80
@@ -46,6 +52,7 @@ type party struct {
 	epoch    [slots]int64
 	recent   [recentSize]uint64
 	near     *[2]trail
+	often    repeats
 	seen     int64
 	last     time.Time
 	calls    atomic.Int64 // in the window, as of the last Sweep, and since then
@@ -69,8 +76,10 @@ func (p *party) add(c Call, from, to uint64) (report, known bool) {
 		}
 		p.slot[i], p.epoch[i] = &period{}, e
 	}
+	neighbor := isNeighbor(from, to)
 	next, walk := p.dialing(to, c)
-	p.slot[i].add(c, from, to, next, walk)
+	few := p.often.few(neighbor, next, to, int32(c.At.Unix()))
+	p.slot[i].add(c, from, to, neighbor, next, walk, few)
 	if c.At.After(p.last) {
 		p.last = c.At
 	}
@@ -78,7 +87,64 @@ func (p *party) add(c Call, from, to uint64) (report, known bool) {
 	if next {
 		bad = p.walk
 	}
-	return bad >= steadyMarks && !c.Listed, p.known
+	return bad >= steadyMarks && !c.Listed && few[partSequential] == next, p.known
+}
+
+// line is a called number with the times of its last calls that did not repeat,
+// the latest first. Only the time between two calls counts, so 32 bits do.
+type line struct {
+	to uint64
+	at [seldom]int32
+}
+
+// repeats reports whether a call at this time is one more in an hour than a
+// dialer makes to one person.
+func (l *line) repeats(at int32) bool {
+	oldest := l.at[seldom-1]
+	return oldest != 0 && at-oldest < int32(Window/time.Second)
+}
+
+// often holds the numbers called last, the latest first.
+type often []line
+
+// repeats notes a call to a number and reports whether it repeats. When the
+// table is full, the number that was not called for the longest time makes room.
+// One that repeats stays, or a few calls to other numbers would start its count
+// again, and a receiver with many lines would look like many people.
+func (o *often) repeats(to uint64, at int32) bool {
+	i := slices.IndexFunc(*o, func(l line) bool { return l.to == to })
+	if i < 0 {
+		if len(*o) < oftenSize {
+			*o = append(*o, line{})
+		}
+		for i = len(*o) - 1; (*o)[i].repeats(at); i-- {
+			if i == 0 {
+				return false
+			}
+		}
+		(*o)[i] = line{to: to}
+	}
+	l := (*o)[i]
+	again := l.repeats(at)
+	if !again {
+		copy(l.at[1:], l.at[:])
+		l.at[0] = at
+	}
+	copy((*o)[1:], (*o)[:i])
+	(*o)[0] = l
+	return again
+}
+
+// repeats has one table for each of the two parts that are picked by the called
+// number, so that the many local calls of people do not fill the other one.
+type repeats [2]often
+
+// few says in which of the two parts a call is and does not repeat.
+func (r *repeats) few(neighbor, next bool, to uint64, at int32) [2]bool {
+	return [2]bool{
+		partNeighbor:   neighbor && !r[partNeighbor].repeats(to, at),
+		partSequential: next && !r[partSequential].repeats(to, at),
+	}
 }
 
 // trail is when the last keys were called. A key is a number, or a group of

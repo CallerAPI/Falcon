@@ -20,8 +20,9 @@ var partNames = [parts]string{"neighbor_calls", "sequential_calls", "listed_call
 
 // period is one party over one stretch of time.
 type period struct {
-	all     Agg
-	part    [parts]*Agg
+	all Agg
+	// The last two are the first two without the calls that repeat.
+	part    [parts + 2]*Agg
 	rest    Agg // the calls that are in no part
 	callers map[string]Caller
 }
@@ -29,11 +30,10 @@ type period struct {
 // next is a call to the number beside one just called. All of those are one
 // part, also the ones that are not a walk, so the share of the walk inside the
 // part tells a dialer from calls that reach a block of numbers in no order.
-func (p *period) add(c Call, from, to uint64, next, walk bool) {
-	neighbor := isNeighbor(from, to)
+func (p *period) add(c Call, from, to uint64, neighbor, next, walk bool, few [2]bool) {
 	p.all.add(c, from, to, walk, neighbor)
 	p.count(c)
-	for i, in := range [parts]bool{neighbor, next, c.Listed} {
+	for i, in := range [parts + 2]bool{neighbor, next, c.Listed, few[0], few[1]} {
 		if !in {
 			continue
 		}
@@ -52,12 +52,38 @@ func (p *period) add(c Call, from, to uint64, next, walk bool) {
 // good calls are not reported for the bad calls beside them. The spam list and
 // the deny rules do not count here, because reports feed the list.
 func (p *period) blame() (rest, walk Level) {
-	if a := p.part[partSequential]; a != nil {
+	s := p.milder(partSequential, func(a *Agg) Score {
 		own := *a
 		own.Listed = 0
-		walk = Rate(&own).Level
+		return Rate(&own)
+	})
+	return Rate(&p.rest).Level, s.Level
+}
+
+// milder scores a part with and without the calls that repeat, and returns the
+// lower score. Card terminals and alarm panels make short calls of one length
+// from many caller IDs, like a dialer, but to the same few numbers all day.
+// Those can be in a row or in their own exchange. Without the repeats almost
+// nothing is left of them, and calls of people in the same part do not change
+// that. The whole part still counts, because the first calls to a busy number
+// that end are the short ones.
+func (p *period) milder(i int, judge func(*Agg) Score) Score {
+	if p.part[i] == nil {
+		return Score{}
 	}
-	return Rate(&p.rest).Level, walk
+	s := judge(p.part[i])
+	s.Part, s.PartCalls = partNames[i], p.part[i].Calls
+	if i == partListed {
+		return s
+	}
+	few := p.part[parts+i]
+	if few == nil {
+		return Score{}
+	}
+	if t := judge(few); s.worse(t) {
+		s, s.Part, s.PartCalls = t, partNames[i], few.Calls
+	}
+	return s
 }
 
 // count keeps the busiest caller IDs in a fixed space. A new number takes
@@ -139,13 +165,25 @@ func (p *period) rate(now time.Time) Score {
 		return s
 	}
 	best := judge(&p.all)
-	for i, a := range p.part {
-		if a == nil || a.Calls == p.all.Calls {
+	if p.all.Neighbor > 0 {
+		// The lower score counts here too, with and without the neighbor calls
+		// that repeat. The first calls to a busy local line that end are the
+		// short ones, so on their own they look like nobody talks.
+		own := p.all
+		own.Neighbor, own.NeighborTalk = 0, 0
+		if few := p.part[parts+partNeighbor]; few != nil {
+			own.Neighbor, own.NeighborTalk = few.Neighbor, few.NeighborTalk
+		}
+		if s := judge(&own); best.worse(s) {
+			best = s
+		}
+	}
+	for i := range parts {
+		if a := p.part[i]; a == nil || a.Calls == p.all.Calls {
 			continue
 		}
-		if s := judge(a); s.worse(best) {
+		if s := p.milder(i, judge); s.worse(best) {
 			best = s
-			best.Part, best.PartCalls = partNames[i], a.Calls
 		}
 	}
 	return best

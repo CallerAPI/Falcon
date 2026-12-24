@@ -20,6 +20,8 @@ Added
   caller gives up counts as answered, and a call that gets 401 and never comes
   back is closed within about a minute. `sip_reason` can hold the `Reason`
   header. `falcon cdr` reads more forms of a time, and a spam list with quotes.
+- Card terminals and alarm panels no longer make a customer look like a dialer
+  when the few numbers they call are next to each other or in their own exchange.
 - Telemetry carries the calling numbers of a customer at `review` or `act`, as
   hourly counts. No customer name, no score, and no called number. A caller ID
   next to the called number stays here too. `FALCON_SHARE=false` turns it off.

@@ -458,6 +458,13 @@ calls to numbers next to each other, and calls from listed numbers are also
 scored on their own.
 The customer gets the score of its worst part.
 
+Card terminals and alarm panels call the same few numbers all day, and those can
+be next to each other or in their own exchange. A dialer needs many numbers. So
+Falcon scores the first two of these parts twice: with all of their calls, and
+without the fifth and later calls to one number in an hour. The lower score
+counts. A file also gets a score for all of its hours together. For that one it
+is the fifth and later calls to one number in the whole file.
+
 `act` and `review` need at least two kinds of evidence. They fire the
 `customer_risk` webhook and show on the Overview. Falcon never blocks a
 customer from this score. A customer needs 200 calls in the hour to get one.
@@ -489,6 +496,14 @@ and above 5,000 when the times are cut to the minute. With one time for a whole
 batch it can lose them at any rate, so give each call its own `ended_at`. A
 dialer that knows these rules can also stay below them with its caller IDs: from
 the exchange next door, on several calls each, or hidden.
+
+A campaign inside a big customer is found by its called numbers only when it
+calls about 50 different ones in an hour. A flood of calls to one number stays
+unseen there, also with a caller ID next to it. Machines that call about 50 or
+more lines next to each other or in their own exchange can still show `review`,
+and so can 30 lines in their own exchange when people call there too. The same
+goes for a customer whose card terminals or alarm panels make half of its calls,
+or a third when they call many lines in their own exchange.
 
 Some good calls are in sequence. A company that alerts all its own desk phones
 in order can show `review`, and so can a switch that rings a few hundred lines

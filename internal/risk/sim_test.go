@@ -450,7 +450,7 @@ func TestSweepLeavesANewParty(t *testing.T) {
 // because only it alerts.
 func TestAReviewWinsOverAWatchWithMorePoints(t *testing.T) {
 	var p period
-	add := func(c Call) { p.add(c, digits(c.From), digits(c.To), false, false) }
+	add := func(c Call) { p.add(c, digits(c.From), digits(c.To), false, false, false, [2]bool{}) }
 	for i := range 200 {
 		c := Call{From: e164(2125550100), To: e164(4155550000 + uint64(i*7%9000)), Answered: true, Seconds: 10 + i*13%110, Listed: true}
 		if i < 54 {
