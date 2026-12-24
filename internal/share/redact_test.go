@@ -398,3 +398,32 @@ func TestRedactLeavesResponsesAndShortNumbersAlone(t *testing.T) {
 		t.Fatalf("To header kept the user:\n%s", out.RawSIP)
 	}
 }
+
+// A cut before the redaction would leave the first digits of the called number.
+func TestLongTextIsCutAfterTheRedaction(t *testing.T) {
+	called := "415555" + "0123"
+	fill := func(n int) string { return strings.Repeat("a", n) }
+	out := Redact(store.Event{To: "+1" + called, CallID: fill(250) + called, UserAgent: fill(250) + called,
+		Reasons: []score.Reason{{Detail: fill(1019) + called}}}, []byte("k"))
+	if want := fill(250) + "REDAC"; out.CallID != want || out.UserAgent != want || out.Reasons[0].Detail != fill(1019)+"REDAC" {
+		t.Errorf("%q, %q, %q", out.CallID[250:], out.UserAgent[250:], out.Reasons[0].Detail[1019:])
+	}
+	if got := clip(fill(254)+"\u00e9", 255); got != fill(254) {
+		t.Errorf("a letter on the cut left %q", got[254:])
+	}
+	// A label is checked for a number before the cut, or its first digits stay.
+	if got := SafeLabel(fill(250) + called); got != "" {
+		t.Errorf("a label with a number on the cut left %q", got[250:])
+	}
+	// A byte that is not UTF-8 stays as a mark between the digits.
+	broken := called[:4] + "\xff" + called[4:] + fill(2000)
+	out = Redact(store.Event{To: "+1" + called, CallID: broken, UserAgent: broken, Reasons: []score.Reason{{Detail: broken}}}, []byte("k"))
+	for _, got := range []string{out.CallID, out.UserAgent, out.Reasons[0].Detail, SafeLabel(broken)} {
+		if !strings.HasPrefix(got, called[:4]+"\uFFFD"+called[4:]+"a") {
+			t.Errorf("a number with a broken byte became %q", got[:20])
+		}
+	}
+	if got := clip(strings.Repeat("\xff", 300), 255); got != "\uFFFD" {
+		t.Errorf("300 broken bytes became %q", got)
+	}
+}

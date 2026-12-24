@@ -135,9 +135,9 @@ default. Every install that shares makes detection better for every other
 install, and it is how a free engine stays maintained. Telemetry never
 carries the called number. `FALCON_SHARE=false` turns it off.
 
-A call with a signal travels as an event, every 30 seconds, in batches of up
-to 100. A signal is a decision other than allow, a call to a trap number, a failed
-verification, or a voice category. An event carries:
+A call with a signal travels as an event, every 30 seconds, in posts of up to
+100 events and 4 MB. A signal is a decision other than allow, a call to a
+trap number, a failed verification, or a voice category. An event carries:
 
 | Field | Sent |
 | --- | --- |

@@ -53,10 +53,11 @@ type Rollup struct {
 var longDigits = regexp.MustCompile(`\d{7,}`)
 
 // SafeLabel drops a label that holds a run of seven or more digits. A
-// signer name or a User-Agent has no reason to carry a phone number.
+// signer name or a User-Agent has no reason to carry a phone number. A longer
+// label is cut to what CallerAPI stores.
 func SafeLabel(s string) string {
 	if longDigits.MatchString(s) {
 		return ""
 	}
-	return s
+	return clip(s, maxText)
 }

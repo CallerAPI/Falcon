@@ -135,6 +135,12 @@ Fixed
   every 10 seconds per transport. The next line gives the count it
   suppressed.
 - A SIP response that matches no call is counted and not logged.
+- Telemetry posts are split by size. One post holds up to 100 events and
+  4 MB, and large calls go out in several posts. The hourly counts are split
+  in the same way. A Call-ID, a User-Agent, and the name of a sending tool or
+  a signer in the hourly counts are cut to the 255 bytes CallerAPI keeps. The
+  text of a reason is cut to 1,024 bytes. Falcon logs and skips an event that
+  CallerAPI refuses as too large. What Falcon stores does not change.
 - `/metrics` has three new counters: `falcon_sip_datagrams_dropped_total`
   (datagrams that the input check drops before parsing),
   `falcon_sip_parse_failures_total` (messages that do not parse, also the

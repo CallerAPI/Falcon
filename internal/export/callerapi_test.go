@@ -35,7 +35,7 @@ func TestCallerAPITelemetryIsRedactedAndKeyless(t *testing.T) {
 		CallID:     "abc",
 		RawSIP:     "INVITE sip:+14155550123@x SIP/2.0\r\nTo: <sip:+14155550123@x>\r\nFrom: <sip:+13125550188@y>\r\n\r\nv=0\r\n",
 	}
-	if err := c.Send(context.Background(), Batch{Events: []store.Event{ev}, Kinds: []string{share.KindEvidence}}); err != nil {
+	if _, err := c.Send(context.Background(), Batch{Events: []store.Event{ev}, Kinds: []string{share.KindEvidence}}); err != nil {
 		t.Fatal(err)
 	}
 	if gotPath != Endpoint {
@@ -59,7 +59,7 @@ func TestCallerAPITelemetryIsRedactedAndKeyless(t *testing.T) {
 	}
 
 	c.APIKey = "k"
-	_ = c.Send(context.Background(), Batch{Events: []store.Event{ev}})
+	_, _ = c.Send(context.Background(), Batch{Events: []store.Event{ev}})
 	if gotAuth != "k" {
 		t.Fatalf("X-Auth with key = %q", gotAuth)
 	}

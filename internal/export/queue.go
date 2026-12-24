@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/callerapi/falcon/internal/share"
@@ -34,15 +35,16 @@ type Queue struct {
 	now        func() time.Time
 }
 
-// batchSize is one export call. maxBatchesPerTick bounds one tick, so a
+// batchSize is one export call. maxPostsPerTick bounds one tick, so a
 // carrier ingress at tens of calls a second drains between ticks instead
-// of falling behind by a fixed 100 events every 30 s. maxBackoff caps the
-// wait after failed posts.
+// of falling behind by a fixed 100 events every 30 s. A batch is one post,
+// or several when its calls are large. maxBackoff caps the wait after
+// failed posts.
 const (
-	batchSize         = 100
-	maxBatchesPerTick = 50
-	maxBackoff        = 15 * time.Minute
-	defaultInterval   = 30 * time.Second
+	batchSize       = 100
+	maxPostsPerTick = 50
+	maxBackoff      = 15 * time.Minute
+	defaultInterval = 30 * time.Second
 )
 
 // An hour of clean calls is sent once, rollupDelay after it ends, so the
@@ -79,37 +81,40 @@ func (q *Queue) Run(ctx context.Context) {
 // post stops the tick; the next one retries.
 func (q *Queue) drain(ctx context.Context) {
 	defer q.sendRollups(ctx)
-	for i := 0; i < maxBatchesPerTick; i++ {
-		if n := q.flush(ctx); n < batchSize {
+	for posts := 0; posts < maxPostsPerTick; {
+		n, sent := q.flush(ctx)
+		if n < batchSize {
 			return
 		}
+		posts += max(sent, 1)
 		if ctx.Err() != nil {
 			return
 		}
 	}
 }
 
-// flush exports one batch and returns how many events it marked. Zero
-// means nothing waited or the export failed.
-func (q *Queue) flush(ctx context.Context) int {
+// flush exports one batch and returns how many events it marked and how many
+// posts CallerAPI took. Fewer events than batchSize means that no more wait or
+// that the export failed.
+func (q *Queue) flush(ctx context.Context) (marked, posts int) {
 	wantS3 := q.S3 != nil && q.S3.Enabled()
 	wantAPI := q.CallerAPI != nil && q.CallerAPI.Enabled() && (q.CallerAPIReady == nil || q.CallerAPIReady(ctx))
 	if !wantS3 && !wantAPI {
-		return 0
+		return 0, 0
 	}
 	// S3 and CallerAPI share the exported mark, so a pause holds both.
 	if wantAPI && q.clock().Before(q.pauseUntil) {
-		return 0
+		return 0, 0
 	}
 	events, err := q.Store.Unexported(ctx, batchSize)
 	if err != nil || len(events) == 0 {
-		return 0
+		return 0, 0
 	}
 
 	if wantS3 {
 		if err := q.putS3(ctx, events); err != nil {
 			log.Printf("falcon export s3: %v", err)
-			return 0
+			return 0, 0
 		}
 	}
 	if wantAPI {
@@ -121,12 +126,17 @@ func (q *Queue) flush(ctx context.Context) int {
 				events[i].VoiceCategory, events[i].VoiceScore = v.Category, v.Score
 			}
 		}
-		b := q.classify(events)
-		if err := q.CallerAPI.Send(ctx, b); err != nil {
-			q.fail(err, fmt.Sprintf("%d events in this batch", len(b.Events)))
-			return 0
+		for b := q.classify(events); len(b.Events) > 0; posts++ {
+			n, err := q.CallerAPI.Send(ctx, b)
+			if err != nil {
+				q.fail(err, fmt.Sprintf("%d events in this batch", len(b.Events)))
+				// Only the events before the first one not sent are done.
+				events = events[:slices.IndexFunc(events, func(ev store.Event) bool { return ev.ID == b.Events[0].ID })]
+				break
+			}
+			q.recovered()
+			b.Events, b.Kinds = b.Events[n:], b.Kinds[n:]
 		}
-		q.recovered()
 	}
 	ids := make([]int64, len(events))
 	for i, ev := range events {
@@ -134,9 +144,9 @@ func (q *Queue) flush(ctx context.Context) int {
 	}
 	if err := q.Store.MarkExported(ctx, ids); err != nil {
 		log.Printf("falcon export mark: %v", err)
-		return 0
+		return 0, posts
 	}
-	return len(events)
+	return len(events), posts
 }
 
 // classify keeps each call with a signal as an evidence row and one clean
@@ -182,11 +192,13 @@ func (q *Queue) sendRollups(ctx context.Context) {
 			rows = append(rows, q.Flagged(next)...)
 		}
 		wire := wireRollups(next, rows)
-		for start := 0; start < len(wire); start += maxRollupsPerPost {
-			if err := q.CallerAPI.Send(ctx, Batch{Rollups: wire[start:min(start+maxRollupsPerPost, len(wire))]}); err != nil {
+		for len(wire) > 0 {
+			n := rollupsPerPost(wire)
+			if _, err := q.CallerAPI.Send(ctx, Batch{Rollups: wire[:n]}); err != nil {
 				q.fail(err, "rollup of "+next.Format("2006-01-02 15:00"))
 				return
 			}
+			wire = wire[n:]
 		}
 		q.recovered()
 		next = next.Add(time.Hour)
@@ -195,6 +207,21 @@ func (q *Queue) sendRollups(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// rollupsPerPost is how many rows, from the first, one post takes: at most
+// maxRollupsPerPost, and maxPostBytes of encoded data. A label of 255 bytes
+// can be 1,530 in JSON.
+func rollupsPerPost(rows []share.Rollup) int {
+	rows = rows[:min(len(rows), maxRollupsPerPost)]
+	size := 1024
+	for i, r := range rows {
+		raw, _ := json.Marshal(r)
+		if size += len(raw) + 1; size > maxPostBytes && i > 0 {
+			return i
+		}
+	}
+	return len(rows)
 }
 
 func wireRollups(hour time.Time, rows []store.RollupRow) []share.Rollup {

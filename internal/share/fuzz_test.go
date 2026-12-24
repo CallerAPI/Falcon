@@ -45,6 +45,8 @@ func FuzzRedact(f *testing.F) {
 	f.Add("0\r\nDiversion: 5\" <sip:4155550999@x>, 6\" <sip:4155550777@x>\r\n\r\n", "", "")
 	// Punctuation inside the last seven digits of the called number.
 	f.Add("415-555-0123-1700000000@x", "4155550123", "")
+	// A broken byte inside the number, in a text that is long enough to be cut.
+	f.Add("4155\xff550123"+strings.Repeat("a", 2000), "4155550123", "")
 	// Request lines that are not valid SIP, and a number in a host.
 	f.Add("INVITE sip:4155550999@x 4155550777 SIP/2.0", "", "")
 	f.Add("INVITE sip:4155550999@x", "", "")

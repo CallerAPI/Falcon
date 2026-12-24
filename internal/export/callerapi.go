@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,7 +40,8 @@ type telemetryRequest struct {
 	Rollups   []share.Rollup `json:"rollups,omitempty"`
 }
 
-// Batch is one telemetry post. Kinds runs parallel to Events.
+// Batch is what one or more telemetry posts carry. Kinds runs parallel to
+// Events.
 type Batch struct {
 	Events  []store.Event
 	Kinds   []string
@@ -53,26 +55,43 @@ func (c *CallerAPI) Enabled() bool {
 // Endpoint is the telemetry path relative to BaseURL.
 const Endpoint = "/api/falcon/v1/telemetry"
 
-// Send redacts the events and posts them with the rollups.
-func (c *CallerAPI) Send(ctx context.Context, b Batch) error {
+// maxPostBytes is half of what CallerAPI takes in one post. It counts the
+// encoded events, because JSON can write one byte as six.
+const maxPostBytes = 4 << 20
+
+// Send redacts the events and posts them with the rollups. It returns how many
+// events, from the first, the post took. The caller sends the rest.
+func (c *CallerAPI) Send(ctx context.Context, b Batch) (int, error) {
 	if !c.Enabled() || (len(b.Events) == 0 && len(b.Rollups) == 0) {
-		return nil
+		return len(b.Events), nil
 	}
 	payload := telemetryRequest{InstallID: c.InstallID, Version: c.Version, Events: []share.Event{}, Rollups: b.Rollups}
+	size := 1024 // the install id, the version, and the brackets
 	for i, ev := range b.Events {
 		out := share.Redact(ev, c.HMACKey)
 		if i < len(b.Kinds) {
 			out.Kind = b.Kinds[i]
 		}
+		raw, err := json.Marshal(out)
+		if err != nil {
+			return 0, err
+		}
+		if size += len(raw) + 1; size > maxPostBytes {
+			if i > 0 {
+				break
+			}
+			out.RawSIP = ""
+		}
 		payload.Events = append(payload.Events, out)
 	}
+	n := len(payload.Events)
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+Endpoint, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "falcon/"+c.Version)
@@ -89,18 +108,22 @@ func (c *CallerAPI) Send(ctx context.Context, b Batch) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusRequestEntityTooLarge && n == 1 {
+		log.Printf("falcon telemetry: event %d is too large for CallerAPI and is skipped", payload.Events[0].EventID)
+		return n, nil
+	}
 	if resp.StatusCode >= 300 {
 		slurp, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return &HTTPError{
+		return 0, &HTTPError{
 			Status:     resp.Status,
 			RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now()),
 			Body:       string(slurp),
 		}
 	}
-	return nil
+	return n, nil
 }
 
 // HTTPError is a telemetry post that CallerAPI did not accept. RetryAfter is

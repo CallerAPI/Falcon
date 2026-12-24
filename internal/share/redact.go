@@ -25,6 +25,13 @@ const Redacted = "REDACTED"
 // maxRawSIP is the most raw SIP that CallerAPI takes with one event.
 const maxRawSIP = 64 * 1024
 
+// CallerAPI stores maxText bytes of a Call-ID or a User-Agent. It stores a
+// reason whole, so maxDetail only cuts text that a caller made long.
+const (
+	maxText   = 255
+	maxDetail = 1024
+)
+
 // Event is the shape Falcon sends. Field names are the wire format.
 type Event struct {
 	// EventID is the local event id. CallerAPI stores an event once per
@@ -195,12 +202,12 @@ func Redact(ev store.Event, key []byte) Event {
 		out.From = scrub.text(ev.From)
 	}
 	// Some switches build the Call-ID from the called number.
-	out.CallID = scrub.text(ev.CallID)
-	out.UserAgent = scrub.text(ev.UserAgent)
+	out.CallID = clip(scrub.text(ev.CallID), maxText)
+	out.UserAgent = clip(scrub.text(ev.UserAgent), maxText)
 	out.Switch = scrub.text(ev.Switch)
 	out.Reasons = make([]score.Reason, 0, len(ev.Reasons))
 	for _, r := range ev.Reasons {
-		r.Detail = scrub.text(r.Detail)
+		r.Detail = clip(scrub.text(r.Detail), maxDetail)
 		out.Reasons = append(out.Reasons, r)
 	}
 	out.Shaken = summarize(ev.Shaken)
@@ -211,6 +218,17 @@ func Redact(ev store.Event, key []byte) Event {
 	}
 	out.RawSIP = scrub.sip(ev.RawSIP)
 	return out
+}
+
+// clip cuts s to n bytes and drops a letter that the cut splits. A byte that is
+// not UTF-8 becomes U+FFFD first, as in JSON. Without it, the digits on both
+// sides would join to a number that the redaction did not see.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	return strings.ToValidUTF8(s[:min(n, len(s))], "")
 }
 
 func summarize(raw json.RawMessage) *Summary {
