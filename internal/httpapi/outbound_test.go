@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -274,11 +275,11 @@ func testWAV(seed float64) []byte {
 	return out
 }
 
-type fakeProvider struct{ calls int }
+type fakeProvider struct{ calls atomic.Int32 } // clips are classified side by side
 
 func (f *fakeProvider) Name() string { return "fake" }
 func (f *fakeProvider) Analyse(_ context.Context, _ []byte, _ voice.Meta) (voice.Verdict, error) {
-	f.calls++
+	f.calls.Add(1)
 	return voice.Verdict{Transcript: "this is the irs, you owe back taxes, pay now with gift cards", Category: "Tax Collection", Score: 0.93, Summary: "IRS impersonation demanding gift cards"}, nil
 }
 
@@ -309,19 +310,23 @@ func TestAudioClipRepeatDetectionAndClassification(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if list, _ := srv.Store.VoiceSamples(context.Background(), 10); len(list) == 3 && list[0].Category != "" && list[2].Category != "" {
+		if list, _ := srv.Store.VoiceSamples(context.Background(), 10); len(list) == 3 && list[0].Category != "" && list[1].Category != "" && list[2].Category != "" {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	list, _ := srv.Store.VoiceSamples(context.Background(), 10)
-	if len(list) != 3 || list[0].Category != "Tax Collection" || !strings.Contains(list[0].Transcript, "irs") || fp.calls != 3 {
-		t.Fatalf("samples: %+v calls=%d", list, fp.calls)
+	if len(list) != 3 || list[0].Category != "Tax Collection" || !strings.Contains(list[0].Transcript, "irs") || fp.calls.Load() != 3 {
+		t.Fatalf("samples: %+v calls=%d", list, fp.calls.Load())
 	}
+	// The page goes out after the row is stored.
 	kinds := map[string]bool{}
-	for _, h := range hooks.snapshot() {
-		d := h["falcon"].(map[string]any)["data"].(map[string]any)
-		kinds[d["kind"].(string)] = true
+	for !(kinds["voice_scam"] && kinds["repeat_recording"]) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		for _, h := range hooks.snapshot() {
+			d := h["falcon"].(map[string]any)["data"].(map[string]any)
+			kinds[d["kind"].(string)] = true
+		}
 	}
 	if !kinds["voice_scam"] || !kinds["repeat_recording"] {
 		t.Fatalf("webhook kinds: %v", kinds)

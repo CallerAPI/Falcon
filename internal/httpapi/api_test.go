@@ -313,8 +313,10 @@ func TestStreamDeliversScreenedEvents(t *testing.T) {
 			break
 		}
 	}
-	// Give the subscription a moment to register before publishing.
-	time.Sleep(50 * time.Millisecond)
+	// The stream subscribes after its first frame.
+	for srv.hub.count() == 0 && ctx.Err() == nil {
+		time.Sleep(5 * time.Millisecond)
+	}
 	screen(t, srv, "192.0.2.7", cleanInvite("+19995550100", "friendly-scanner"))
 
 	var event, data string

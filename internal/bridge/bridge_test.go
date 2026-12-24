@@ -155,7 +155,12 @@ func newHarness(t *testing.T, o options) *harness {
 		h.sw.close()
 		_ = db.Close()
 	})
-	time.Sleep(50 * time.Millisecond)
+	// A call sent before sipgo serves the socket of the switch fails: sipgo
+	// then binds the same port a second time.
+	waitFor(t, "SIP sockets", 2*listenWait, func() bool {
+		_, err := h.sw.ua.TransportLayer().GetConnection("udp", h.sw.conn.LocalAddr().String())
+		return err == nil && br.listening(ctx)
+	})
 	return h
 }
 
