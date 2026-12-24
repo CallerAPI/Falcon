@@ -44,7 +44,11 @@ func screenJSON(t *testing.T, srv *Server, body map[string]any) score.Result {
 	}
 	var res score.Result
 	_ = json.Unmarshal(w.Body.Bytes(), &res)
-	time.Sleep(80 * time.Millisecond) // the event is stored within 50 ms
+	// The next call is scored on the stored ones. A read of an unknown
+	// Call-ID stores what is queued first.
+	if _, _, err := srv.Store.EventByCallID(context.Background(), "unknown"); err != nil {
+		t.Fatal(err)
+	}
 	return res
 }
 
