@@ -1011,7 +1011,7 @@
         '<label class="field">Signer codes<input name="spcs" type="text" placeholder="1234, 567J"></label><button class="btn primary" type="submit">Save</button></div></form>' +
         '<p class="muted small" style="margin:12px 0 0">Falcon blocks an upstream only on its RMD number or FRN, never on a name alone. The addresses and signer codes are what a block covers.</p>' +
         '<div id="upList" style="margin-top:14px"></div></div>' +
-        '<div class="card"><div class="card-head"><h2>Your customers</h2><span class="hint">Calls to these numbers are inbound. Outbound calls with a caller ID the customer does not own are rejected</span></div>' +
+        '<div class="card"><div class="card-head"><h2>Your customers</h2><span class="hint">Calls to these numbers are inbound. An outbound caller ID the customer does not own is rejected only when your switch names the customer</span></div>' +
         '<form id="custForm" class="form-row" style="grid-template-columns:minmax(0,0.8fr) minmax(0,1fr) minmax(0,2fr) auto">' +
         '<label class="field">Account ID<input name="id" type="text" placeholder="acme" required></label><label class="field">Name<input name="name" type="text" placeholder="Acme Dialer"></label>' +
         '<label class="field">Its numbers and DIDs, comma separated. End a prefix with *<input name="dids" type="text" placeholder="+13125550100, +1312555*"></label><button class="btn primary" type="submit">Save</button></form>' +
@@ -1111,7 +1111,7 @@
       try {
         const res = await get("/v1/customers");
         const custs = res.data || [];
-        if (!custs.length) { patch($("#custList"), '<p class="muted small" style="margin:0">No customers. Add one to stop your own customers from sending caller IDs they do not own.</p>'); return; }
+        if (!custs.length) { patch($("#custList"), '<p class="muted small" style="margin:0">No customers. To reject caller IDs your customers do not own, add each customer here, and make your switch name it on each outbound call: X-Falcon-Customer on the call bridge, the customer field over HTTP.</p>'); return; }
         patch($("#custList"), '<div class="table-wrap"><table><thead><tr><th>Account</th><th>Name</th><th>Numbers</th><th></th></tr></thead><tbody>' + custs.map((c) => '<tr><td class="mono">' + esc(c.id) + "</td><td>" + esc(c.name || "") + '</td><td class="mono small">' + esc((c.dids || []).join(", ") || "Any caller ID") +
           '</td><td class="acts"><a class="btn sm" href="#calls?q=' + encodeURIComponent(c.id) + '">Calls</a><button type="button" class="btn ghost sm" data-cust="' + esc(c.id) + '">Remove</button></td></tr>').join("") + "</tbody></table></div>");
       } catch (e) { toast(e.message, "bad"); }
