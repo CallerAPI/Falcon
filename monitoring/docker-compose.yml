@@ -3,7 +3,8 @@
 
 services:
   prometheus:
-    image: prom/prometheus:v2.54.1
+    # Do not go back below v2.55.1. An older version may not read v3 data.
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     restart: unless-stopped
     command:
       - --config.file=/etc/prometheus/prometheus.yml
