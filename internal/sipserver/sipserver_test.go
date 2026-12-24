@@ -312,12 +312,21 @@ func TestSourceIPFromViaAndHeader(t *testing.T) {
 }
 
 func TestParsePeers(t *testing.T) {
-	got, err := ParsePeers(" 10.0.0.1, 192.0.2.0/24 ,2001:db8::1 ")
+	got, err := ParsePeers(" 10.0.0.1, 192.0.2.0/24 ,\t2001:db8::1 ")
 	if err != nil || len(got) != 3 || got[0].Bits() != 32 || got[1].Bits() != 24 || got[2].Bits() != 128 {
 		t.Fatalf("%v %v", got, err)
 	}
 	if _, err := ParsePeers("switch.example"); err == nil {
 		t.Fatal("hostnames are not accepted")
+	}
+	// No peers means anyone may send, so a list with no address is a mistake.
+	for _, s := range []string{",", " , "} {
+		if got, err := ParsePeers(s); err == nil {
+			t.Errorf("%q gave %v", s, got)
+		}
+	}
+	if got, err := ParsePeers(""); err != nil || got != nil {
+		t.Errorf("empty: %v %v", got, err)
 	}
 }
 

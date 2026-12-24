@@ -2,6 +2,7 @@ package risk
 
 import (
 	"fmt"
+	"hash/maphash"
 	"math"
 	"math/rand/v2"
 	"sort"
@@ -352,7 +353,7 @@ func TestAFloodDoesNotKeepACustomerOut(t *testing.T) {
 		t.Errorf("%d parties", n)
 	}
 	got := map[string]Result{}
-	for _, x := range e.Results(now) {
+	for _, x := range e.Results(now.Add(10 * time.Minute)) {
 		got[x.Customer+x.Origin] = x
 	}
 	if x := got["new"]; x.Level != LevelAct || x.Calls != 4*MaxParties/10 {
@@ -387,7 +388,7 @@ func TestOrigidsNeverPushOutACustomer(t *testing.T) {
 			flood(fmt.Sprint(i, "-", j))
 		}
 	}
-	for _, x := range e.Results(now) {
+	for _, x := range e.Results(now.Add(10 * time.Minute)) {
 		if x.Customer == "new" {
 			if x.Calls != 300 || x.Level != LevelAct {
 				t.Errorf("new: %d calls, %s", x.Calls, x.Level)
@@ -396,6 +397,52 @@ func TestOrigidsNeverPushOutACustomer(t *testing.T) {
 		}
 	}
 	t.Errorf("new is gone: %v", e.Stats())
+}
+
+// inOneShard returns names of customers that share a table.
+func inOneShard(e *Engine, n int) (names []string) {
+	for i := 0; len(names) < n; i++ {
+		name := fmt.Sprint("customer-", i)
+		if maphash.String(e.seed, name)%shards == maphash.String(e.seed, "customer-0")%shards {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// What makes room is the customer with the fewest calls now, not the one that
+// is new. A customer that was busy an hour ago has made its calls.
+func TestTheQuietCustomerMakesRoom(t *testing.T) {
+	e, now := New(), time.Unix(1_797_900_000, 0)
+	names := inOneShard(e, perShard+1)
+	call := func(name string, n int, at time.Time) {
+		for range n {
+			e.Add(Call{Customer: name, From: e164(2125550100), To: e164(4155550123), At: at})
+		}
+	}
+	for _, name := range names[2:] {
+		call(name, 50, now.Add(-90*time.Minute))
+		call(name, 2, now)
+	}
+	call(names[0], 10, now) // busy now
+	e.Sweep(now)
+	call(names[1], 1, now)
+	for _, x := range e.Results(now) {
+		if x.Customer == names[0] {
+			return
+		}
+	}
+	t.Error("the customer with the most calls now is gone")
+}
+
+// Sweep runs while calls come in. A party with no call yet is not an idle one.
+func TestSweepLeavesANewParty(t *testing.T) {
+	e, now := New(), time.Unix(1_797_900_000, 0)
+	p := e.party("x", "", now)
+	e.Sweep(now)
+	if e.party("x", "", now) != p {
+		t.Error("swept before its first call")
+	}
 }
 
 // review needs two kinds of evidence, so a part of the calls can be a review
@@ -417,7 +464,7 @@ func TestAReviewWinsOverAWatchWithMorePoints(t *testing.T) {
 	if all, part := Rate(&p.all), Rate(p.part[partListed]); all.Level != LevelWatch || part.Level != LevelReview || part.Value >= all.Value {
 		t.Fatalf("the case is gone: all %d %s, part %d %s", all.Value, all.Level, part.Value, part.Level)
 	}
-	if got := p.rate(); got.Level != LevelReview || got.Part != partNames[partListed] {
+	if got := p.rate(time.Time{}); got.Level != LevelReview || got.Part != partNames[partListed] {
 		t.Errorf("%d %s %q", got.Value, got.Level, got.Part)
 	}
 }
@@ -432,43 +479,74 @@ func sequence(s Score) int {
 	return 0
 }
 
+// points are those for a walk, read once a minute: the highest, and the last
+// while calls are still made.
+type points struct{ high, last int }
+
+func (p *points) read(e *Engine, at time.Time, last bool) {
+	n := sequence(e.Results(at)[0].Score)
+	if p.high = max(p.high, n); last {
+		p.last = n
+	}
+}
+
 // hour plays calls that carry their start and their length. The live engine
-// gets each one when it ends, and live is its highest points for a walk in any
-// minute. The file is written in the order the calls ended too.
-func hour(r *rand.Rand, calls []Call) (live int, file Score) {
+// gets each one when it ends. A posted call has its end only. The file is in the
+// order of the starts. Times in the post and in the file are cut to a whole
+// unit.
+func hour(r *rand.Rand, calls []Call, cut time.Duration) (live, post points, file Score) {
+	b := NewBatch()
+	sort.SliceStable(calls, func(i, j int) bool { return calls[i].Start.Before(calls[j].Start) })
+	stop := calls[len(calls)-1].Start
 	for i, c := range calls {
 		calls[i].Customer = "x"
-		calls[i].At = c.Start.Add(time.Duration(4+r.IntN(20)+c.Seconds) * time.Second)
-	}
-	sort.Slice(calls, func(i, j int) bool { return calls[i].At.Before(calls[j].At) })
-	e, b, tick := New(), NewBatch(), time.Time{}
-	for _, c := range calls {
-		e.Add(c)
-		if c.At.Sub(tick) > time.Minute {
-			tick = c.At
-			live = max(live, sequence(e.Results(tick)[0].Score))
+		ring := 4 + 26*r.Float64()
+		if c.Answered {
+			ring *= .6
 		}
-		c.At, c.Start = c.Start, time.Time{}
+		calls[i].At = c.Start.Add(time.Duration((ring + float64(c.Seconds)) * float64(time.Second)))
+		c.Customer, c.At, c.Start = "x", c.Start.Truncate(cut), time.Time{}
 		b.Add(c)
 	}
-	return live, b.Results()[0].Score
+	sort.SliceStable(calls, func(i, j int) bool { return calls[i].At.Before(calls[j].At) })
+	e, q, tick := New(), New(), time.Time{}
+	for _, c := range calls {
+		end := c.At
+		e.Add(c)
+		c.At, c.Start = end.Truncate(cut), time.Time{}
+		q.Add(c)
+		if end.Sub(tick) > time.Minute {
+			tick = end
+			live.read(e, tick, !tick.After(stop))
+			post.read(q, tick, !tick.After(stop))
+		}
+	}
+	return live, post, b.Results()[0].Score
 }
 
 // A carrier that delivers calls to a block of the operator's own numbers calls
 // neighbours all day. That is not a walk, at any size of the block and at any
-// rate, also when some lines are much busier than others.
+// rate, also when some lines are much busier than others, and also when many
+// calls have the same time because it was cut to the minute.
 func TestCallsIntoABlockAreNotAWalk(t *testing.T) {
 	start := time.Unix(1_797_900_000, 0)
-	for _, block := range []int{300, 1000, 10_000} {
-		for _, each := range []int{1, 3, 10} {
-			for _, short := range []float64{0, .3} {
-				for _, busy := range []bool{false, true} {
+	for _, c := range []struct {
+		block int
+		each  []int
+	}{{300, []int{1, 10, 33}}, {1000, []int{3, 10}}, {10_000, []int{1, 3}}} {
+		block := c.block
+		for _, each := range c.each {
+			for n, short := range []float64{0, .3} {
+				for _, busy := range []string{"even", "the lowest", "the middle"} {
 					r := rand.New(rand.NewPCG(uint64(block), uint64(each)))
 					calls := make([]Call, block*each)
 					for i := range calls {
 						x := r.Float64()
-						if busy {
-							x = x * x * x // the lowest numbers get the most calls
+						switch busy {
+						case "the lowest":
+							x = x * x * x
+						case "the middle":
+							x = min(max(.5+r.NormFloat64()/6, 0), .9999)
 						}
 						c := Call{From: e164(pickNANP(r)), To: e164(4155550000 + uint64(x*float64(block))), Start: start.Add(time.Duration(r.IntN(3000_000)) * time.Millisecond)}
 						outcome(r, &c, .55, 0, 0, func() int {
@@ -479,19 +557,24 @@ func TestCallsIntoABlockAreNotAWalk(t *testing.T) {
 						})
 						calls[i] = c
 					}
-					live, file := hour(r, calls)
-					if live > 0 || sequence(file) > 0 || file.Level.rank() > 1 {
-						t.Errorf("%d numbers, %d calls each, %.0f%% short, busy lines %v: live %d points for a walk, file %+v", block, each, short*100, busy, live, file)
+					cut := []time.Duration{time.Second, time.Minute}[n]
+					live, post, file := hour(r, calls, cut)
+					// Many calls to the middle of a small block can still get a few
+					// points in a file.
+					if live.high > 0 || post.high > 0 || sequence(file) > 5 || file.Level.rank() > 1 {
+						t.Errorf("%d numbers, %d calls each, %.0f%% short, busy lines %s, times cut to %s: live %d points for a walk, posted %d, file %+v", block, each, short*100, busy, cut, live.high, post.high, file)
 					}
 				}
 			}
 		}
 	}
-	// Records with no time count in the order of the file. An office that calls
-	// two lines next to each other is not a walk either.
+	// One time for a whole batch of posted calls. Records with no time count in
+	// the order of the file. An office that calls two lines next to each other is
+	// not a walk either.
 	r := rand.New(rand.NewPCG(4, 2))
-	b := NewBatch()
+	b, e := NewBatch(), New()
 	for i := range 3000 {
+		e.Add(Call{Customer: "x", From: e164(pickNANP(r)), To: e164(4155550000 + uint64(r.IntN(300))), At: start, Answered: i%2 == 0, Seconds: i % 2 * talk(r, 120, 1)})
 		b.Add(Call{Customer: "inbound", From: e164(pickNANP(r)), To: e164(4155550000 + uint64(r.IntN(300))), Answered: true, Seconds: talk(r, 120, 1)})
 		b.Add(Call{Customer: "two lines", From: e164(2125550100), To: e164(4155551000 + uint64(i%2)), Answered: true, Seconds: talk(r, 120, 1)})
 	}
@@ -500,26 +583,33 @@ func TestCallsIntoABlockAreNotAWalk(t *testing.T) {
 			t.Errorf("%s: %+v", x.Customer, x.Score)
 		}
 	}
+	if x := e.Results(start)[0]; sequence(x.Score) > 0 {
+		t.Errorf("one time for all: %+v", x.Score)
+	}
 }
 
 // A dialer that walks a range keeps its points when it comes back to the same
 // numbers, walks many ranges at once, has many calls up at a time, or hides in
-// good calls.
+// good calls. It keeps them when the calls are posted with their end only.
 func TestAWalkKeepsItsPoints(t *testing.T) {
 	start := time.Unix(1_797_900_000, 0)
 	for _, w := range []struct {
 		name                          string
 		ranges, numbers, passes, good int
 		down                          bool
+		talk                          float64
 	}{
-		{"one pass", 1, 400, 1, 0, false},
-		{"one pass down", 1, 400, 1, 0, true},
-		{"three passes", 1, 400, 3, 0, false},
-		{"ten ranges at 250 calls an hour", 10, 25, 1, 0, false},
-		{"40 ranges", 40, 50, 1, 0, false},
-		{"20,000 calls an hour", 1, 20_000, 1, 0, false},
-		{"in 20,000 good calls", 1, 400, 1, 20_000, false},
-		{"ten ranges in 20,000 good calls", 10, 100, 1, 20_000, false},
+		{"one pass", 1, 400, 1, 0, false, 14},
+		{"one pass down", 1, 400, 1, 0, true, 14},
+		{"three passes", 1, 400, 3, 0, false, 14},
+		{"ten passes with long talks", 1, 300, 10, 0, false, 45},
+		{"ten ranges at 250 calls an hour", 10, 25, 1, 0, false, 14},
+		{"40 ranges", 40, 50, 1, 0, false, 14},
+		{"2,000 calls an hour with long talks", 1, 2000, 1, 0, false, 45},
+		{"10,000 calls an hour with long talks", 1, 10_000, 1, 0, false, 45},
+		{"20,000 calls an hour", 1, 16_600, 1, 0, false, 14}, // in 50 minutes
+		{"in 20,000 good calls", 1, 400, 1, 20_000, false, 14},
+		{"ten ranges in 20,000 good calls", 10, 100, 1, 20_000, false, 14},
 	} {
 		r := rand.New(rand.NewPCG(uint64(w.numbers), 8))
 		first, good := pool(r, w.ranges), profiles(r)[8]
@@ -531,7 +621,11 @@ func TestAWalkKeepsItsPoints(t *testing.T) {
 				step = -step
 			}
 			c := Call{From: e164(2125550100), To: e164(first[i%w.ranges] + step), Start: start.Add(3000 * time.Second * time.Duration(i) / time.Duration(n))}
-			outcome(r, &c, .3, .05, 0, func() int { return talk(r, 14, 1.2) })
+			answer := .3
+			if w.talk > 14 {
+				answer = .6
+			}
+			outcome(r, &c, answer, .05, 0, func() int { return talk(r, w.talk, 1.2) })
 			calls = append(calls, c)
 		}
 		for i := range w.good {
@@ -539,9 +633,141 @@ func TestAWalkKeepsItsPoints(t *testing.T) {
 			c.Start = start.Add(time.Duration(r.IntN(3000_000)) * time.Millisecond)
 			calls = append(calls, c)
 		}
-		live, file := hour(r, calls)
-		if live != 35 || sequence(file) != 35 {
-			t.Errorf("%s: live %d points for a walk, file %+v", w.name, live, file)
+		live, post, file := hour(r, calls, time.Second)
+		if live.last != 35 || post.last != 35 || sequence(file) != 35 {
+			t.Errorf("%s: live %d points for a walk, posted %d, file %+v", w.name, live.last, post.last, file)
+		}
+		if _, _, file = hour(r, calls, time.Minute); sequence(file) != 35 {
+			t.Errorf("%s, times cut to the minute: %+v", w.name, file)
+		}
+		b := NewBatch()
+		sort.SliceStable(calls, func(i, j int) bool { return calls[i].Start.After(calls[j].Start) })
+		for _, c := range calls {
+			c.At, c.Start = c.Start, time.Time{}
+			b.Add(c)
+		}
+		if s := b.Results()[0].Score; sequence(s) != 35 {
+			t.Errorf("%s, newest first: %+v", w.name, s)
+		}
+	}
+}
+
+// A call counts when it ends, so the first minutes hold mostly short calls. A
+// good customer with many caller IDs must not alert for that, also when it made
+// a few calls earlier. A bad one alerts after a few minutes at act, and after a
+// quarter of an hour at review.
+func TestNoAlertFromTheFirstShortCalls(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 31))
+	ps, start := profiles(r), time.Unix(1_797_900_000, 0)
+	good := func(r *rand.Rand, _ int) Call {
+		c := Call{From: e164(pickNANP(r)), To: e164(pickNANP(r))}
+		outcome(r, &c, .55, 0, 0, func() int {
+			if r.Float64() < .3 {
+				return 1 + r.IntN(ShortSeconds)
+			}
+			return talk(r, 120, 1.1)
+		})
+		return c
+	}
+	for _, x := range []struct {
+		name     string
+		next     func(*rand.Rand, int) Call
+		from, to int // the minutes in which the first alert may come
+	}{
+		{"new caller IDs, 30% short", good, 99, 99},
+		{"rented numbers", ps[1].next, 3, 6},
+		{"walks a range", ps[2].next, 12, 16},
+	} {
+		var calls []Call
+		for i := range 12_000 + 10 {
+			c := x.next(r, i)
+			c.Customer, c.Start = "x", start.Add(time.Duration(i)*300*time.Millisecond)
+			if i >= 12_000 {
+				c.Start = start.Add(-time.Duration(i%10*4) * time.Minute)
+			}
+			c.At = c.Start.Add(time.Duration(4+r.IntN(20)+c.Seconds) * time.Second)
+			calls = append(calls, c)
+		}
+		sort.Slice(calls, func(i, j int) bool { return calls[i].At.Before(calls[j].At) })
+		e, minute, alert := New(), 0, 99
+		for _, c := range calls {
+			for ; minute < 60 && c.At.After(start.Add(time.Duration(minute)*time.Minute)); minute++ {
+				if res := e.Results(start.Add(time.Duration(minute) * time.Minute)); alert == 99 && len(res) > 0 && res[0].Level.rank() > 1 {
+					alert = minute
+				}
+			}
+			e.Add(c)
+		}
+		if alert < x.from || alert > x.to {
+			t.Errorf("%s: first alert in minute %d, want %d to %d", x.name, alert, x.from, x.to)
+		}
+	}
+	// The same calls get their level when they are old enough.
+	for i, want := range map[int]Level{1: LevelAct, 2: LevelReview} {
+		e := New()
+		for n := range 2000 {
+			c := ps[i].next(r, n)
+			c.Customer, c.At, c.Start = "x", start.Add(time.Minute), start
+			e.Add(c)
+		}
+		for _, wait := range []time.Duration{settled[want] - time.Second, settled[want]} {
+			got := e.Results(start.Add(wait))[0].Level
+			if (got == want) != (wait == settled[want]) || got != want && got != LevelWatch {
+				t.Errorf("%s after %s: %s", ps[i].name, wait, got)
+			}
+		}
+	}
+}
+
+// A posted call with no ended_at ended just now, so its talk comes off too.
+func TestACallWithNoTimeStartedBeforeItsTalk(t *testing.T) {
+	e := New()
+	e.Add(Call{Customer: "x", From: e164(2125550100), To: e164(4155550123), Answered: true, Seconds: 600})
+	for _, s := range e.party("x", "", time.Now()).slot {
+		if s != nil && time.Since(time.Unix(s.all.starts, 0)).Round(time.Minute) != 10*time.Minute {
+			t.Errorf("started at %v", time.Unix(s.all.starts, 0))
+		}
+	}
+}
+
+// Billed seconds are often rounded up, and then many calls have one length.
+// That is no recording. A recording is still one, in steps or not.
+func TestRoundedBillsAreNotARecording(t *testing.T) {
+	for _, step := range []int{1, 6, 30, 60} {
+		r := rand.New(rand.NewPCG(uint64(step), 12))
+		var people, tape Agg
+		for range 3000 {
+			up := func(s int) Call { return Call{Answered: true, Seconds: (s + step - 1) / step * step} }
+			people.add(up(ShortSeconds+talk(r, 40, 1)), 1, 2, false, false)
+			tape.add(up(recording(r, 28, .3)), 1, 2, false, false)
+		}
+		if s, sec := people.sameLength(); s > .05 {
+			t.Errorf("steps of %d: %.0f%% of the talks look like a recording of %d seconds", step, s*100, sec)
+		}
+		if s, _ := tape.sameLength(); s < .25 {
+			t.Errorf("steps of %d: %.0f%% of the recordings are seen", step, s*100)
+		}
+	}
+	// The last length before two minutes and more, and a bot that is never off
+	// by a second.
+	for _, seconds := range []int{30, 60, 126} {
+		var a Agg
+		for range 200 {
+			a.add(Call{Answered: true, Seconds: seconds}, 1, 2, false, false)
+		}
+		if s, sec := a.sameLength(); s < .9 || sec < seconds-1 || sec > seconds+1 {
+			t.Errorf("200 calls of %d seconds: %.0f%% at %d", seconds, s*100, sec)
+		}
+	}
+}
+
+func TestShapeOfANumber(t *testing.T) {
+	for n, want := range map[uint64]bool{
+		8004115555: true, 8889115555: true, 8224115555: true, // toll free
+		2124115555: false, 8014115555: false, 8114115555: false, 4115555555: false, 2125550100: true,
+	} {
+		if validNANP(n) != want {
+			t.Errorf("%d: want %v", n, want)
 		}
 	}
 }

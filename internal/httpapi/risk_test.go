@@ -18,7 +18,7 @@ func spoofingCalls(customer string, n int) []map[string]any {
 	for i := range n {
 		line := (i * 7919) % 5_000_000
 		to := fmt.Sprintf("+1415%07d", 2_220_000+line)
-		c := map[string]any{"customer": customer, "from": fmt.Sprintf("%s%04d", to[:8], (i*31)%10_000), "to": to, "ended_at": time.Now(), "seconds": 0, "sip_code": 486}
+		c := map[string]any{"customer": customer, "from": fmt.Sprintf("%s%04d", to[:8], (i*31)%10_000), "to": to, "ended_at": time.Now().Add(-10 * time.Minute), "seconds": 0, "sip_code": 486}
 		switch i % 10 {
 		case 0, 1:
 			c["sip_code"] = 404
@@ -87,10 +87,11 @@ func TestPostedCallsScoreAndAlertOnce(t *testing.T) {
 // stay at watch. The review with fewer points below it must still show.
 func TestOverviewShowsAReviewBelowAWatch(t *testing.T) {
 	srv, _ := newTestServer(t)
+	at := time.Now().Add(-10 * time.Minute)
 	for i := range 1000 {
 		to := 2_220_000 + i*7919%5_000_000
-		srv.Risk.Add(risk.Call{Customer: "refused", From: "+13125550100", To: fmt.Sprintf("+1312%07d", to), Blocked: i%5 == 0, Listed: i%4 == 0, Answered: i%5 > 1, Seconds: 60 + i%300})
-		walk := risk.Call{Customer: "walker", From: "+13125550101", To: fmt.Sprintf("+1415%07d", 2_220_000+i), Answered: i%5 == 0, Seconds: 60 + i%300}
+		srv.Risk.Add(risk.Call{Customer: "refused", At: at, From: "+13125550100", To: fmt.Sprintf("+1312%07d", to), Blocked: i%5 == 0, Listed: i%4 == 0, Answered: i%5 > 1, Seconds: 60 + i%300})
+		walk := risk.Call{Customer: "walker", At: at, From: "+13125550101", To: fmt.Sprintf("+1415%07d", 2_220_000+i), Answered: i%5 == 0, Seconds: 60 + i%300}
 		if i%20 == 0 {
 			walk.Seconds = 2
 		}
@@ -134,6 +135,8 @@ func TestPostedCallsRefusesWhatItCanNotRead(t *testing.T) {
 		{"from": "1", "to": "2", "ended_at": time.Now()},
 		{"customer": "x", "from": "1", "to": "2", "ended_at": time.Now().Add(time.Hour)},
 		{"customer": "x", "from": "1", "to": "2", "ended_at": "1969-12-31T23:00:00Z"},
+		// Nanoseconds in place of seconds.
+		{"customer": "x", "from": "1", "to": "2", "seconds": 60_000_000_000},
 		// Yesterday's calls are outside the hour the score looks at.
 		{"customer": "x", "from": "1", "to": "2", "ended_at": time.Now().Add(-risk.Window - time.Minute)},
 		{"customer": "x", "from": "1", "to": "2", "ended_at": time.Now().Add(-risk.Window + 11*time.Minute)},
@@ -141,12 +144,30 @@ func TestPostedCallsRefusesWhatItCanNotRead(t *testing.T) {
 	})
 	var got map[string]int
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
-	if got["taken"] != 2 || got["skipped"] != 4 {
+	if got["taken"] != 2 || got["skipped"] != 5 {
 		t.Errorf("%v", got)
 	}
 	// Taken means counted.
 	if res := srv.Risk.Results(time.Now()); len(res) != 1 || res[0].Calls != 2 {
 		t.Errorf("%+v", res)
+	}
+}
+
+// A switch can pass on the Reason header in place of the phrase.
+func TestPostedReasonOfARefusal(t *testing.T) {
+	srv, _ := newTestServer(t)
+	var calls []map[string]any
+	for i, reason := range []string{"Network Blocked", `SIP;cause=603;text="v=analytics1;url=https://x"`, "Decline", ""} {
+		for range risk.MinCalls {
+			calls = append(calls, map[string]any{"customer": fmt.Sprint(i), "from": "1", "to": "2", "sip_code": 603, "sip_reason": reason})
+		}
+	}
+	do(t, srv, http.MethodPost, "/v1/calls", calls)
+	for _, r := range srv.Risk.Results(time.Now()) {
+		blocked := len(r.Reasons) > 0 && r.Reasons[len(r.Reasons)-1].Code == "blocked_downstream"
+		if want := r.Customer < "2"; blocked != want {
+			t.Errorf("reason %s: %+v", r.Customer, r.Reasons)
+		}
 	}
 }
 

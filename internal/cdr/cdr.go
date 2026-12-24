@@ -133,15 +133,10 @@ func (r *Reader) Next() (risk.Call, error) {
 			cause, rest, _ := strings.Cut(get("code"), " ")
 			c.Unassigned = cause == "UNALLOCATED_NUMBER" || cause == "INVALID_NUMBER_FORMAT"
 			code, _ := strconv.Atoi(cause)
-			reason := strings.ToLower(rest + " " + get("reason"))
-			switch code {
-			// SIP, then the ISDN causes 1 (unallocated) and 28 (invalid format).
-			case 404, 410, 484, 604, 1, 28:
-				c.Unassigned = true
-			case 607, 608:
-				c.Blocked = true
+			if code == 1 || code == 28 {
+				c.Unassigned = true // the ISDN causes unallocated and invalid format
 			}
-			c.Blocked = c.Blocked || strings.Contains(reason, "network blocked") || strings.Contains(reason, "v=analytics")
+			c.Refused(code, rest+" "+get("reason"))
 		}
 		return c, nil
 	}
@@ -155,10 +150,13 @@ func seconds(s string) (int, bool) {
 	total := 0.0
 	for _, part := range strings.Split(s, ":") {
 		v, err := strconv.ParseFloat(part, 64)
-		if err != nil || v < 0 || v > 1e7 {
+		if err != nil || !(v >= 0 && v <= 1e7) { // NaN is a number to ParseFloat
 			return 0, false
 		}
 		total = total*60 + v
+	}
+	if total > 0 && total < 1 {
+		return 1, true // it was answered
 	}
 	return int(total + 0.5), true
 }
@@ -167,14 +165,17 @@ var layouts = []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02T15:04:05
 
 func when(s string) time.Time {
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 1e9 {
-		if n > 1e12 {
+		for n > 1e12 { // milliseconds or microseconds
 			n /= 1000
 		}
 		return time.Unix(n, 0)
 	}
-	for _, l := range layouts {
-		if t, err := time.Parse(l, s); err == nil {
-			return t
+	// Databases write the offset right after the time, or after a space.
+	for _, zone := range []string{"", "Z07:00", "Z07", " -0700"} {
+		for _, l := range layouts {
+			if t, err := time.Parse(l+zone, s); err == nil {
+				return t
+			}
 		}
 	}
 	return time.Time{}

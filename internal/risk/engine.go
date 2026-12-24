@@ -48,7 +48,7 @@ type party struct {
 	near     *[2]trail
 	seen     int64
 	last     time.Time
-	calls    atomic.Int64
+	calls    atomic.Int64 // in the window, as of the last Sweep, and since then
 	// known is set once the party has enough calls for a score of its own.
 	// rest and walk are how long its two groups of calls have been bad.
 	known      bool
@@ -58,9 +58,9 @@ type party struct {
 // add counts a call. It says whether the calling number is one to report, and
 // whether this party has a score of its own to say that from.
 func (p *party) add(c Call, from, to uint64) (report, known bool) {
-	p.calls.Add(1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.calls.Add(1)
 	e := c.At.Unix() / int64(slotWidth/time.Second)
 	i := int(e % slots)
 	if p.epoch[i] != e || p.slot[i] == nil {
@@ -82,20 +82,29 @@ func (p *party) add(c Call, from, to uint64) (report, known bool) {
 }
 
 // trail is when the last keys were called. A key is a number, or a group of
-// eight numbers in a row.
+// eight numbers in a row. A time is in milliseconds, and the lowest bits hold
+// the order in which the calls came in.
 type trail struct {
 	key [trailSize]uint64
 	at  [trailSize]int64
 }
 
-const never = math.MaxInt64
+const (
+	never     = math.MaxInt64
+	orderBits = 20
+	orderMask = 1<<orderBits - 1
+)
 
-// age is the time between now and the last call to k, before or after it.
+// age is the time between now and the last call to k, before or after it. Many
+// records have the time of their minute or of their batch, so of two calls at
+// the same time the one that came in last is the closer one.
 func (t *trail) age(k uint64, now int64) int64 {
 	if t.key[k%trailSize] != k {
 		return never
 	}
-	return max(now-t.at[k%trailSize], t.at[k%trailSize]-now)
+	at := t.at[k%trailSize]
+	ms := now>>orderBits - at>>orderBits
+	return max(ms, -ms)<<orderBits | (now-at)&orderMask
 }
 
 // walk reports whether the calls came to k through the keys on one side of
@@ -124,7 +133,15 @@ func (t *trail) walk(k uint64, now, own int64) bool {
 	return side(1) || side(^uint64(0))
 }
 
-func (t *trail) put(k uint64, now int64) { t.key[k%trailSize], t.at[k%trailSize] = k, now }
+// put notes a call to k. A posted call that failed has no ringing time, so it
+// seems to start later than it did. An answered call that comes in after it does
+// not take the time of the group back by those few seconds.
+func (t *trail) put(k uint64, now int64) {
+	i := k % trailSize
+	if back := (t.at[i] - now) >> orderBits; t.key[i] != k || back <= 0 || back > 60_000 {
+		t.key[i], t.at[i] = k, now
+	}
+}
 
 // dialing reports whether a neighbour of this number is among the last calls,
 // and whether the call goes on with a walk through a range. A dialer on many
@@ -143,17 +160,20 @@ func (p *party) dialing(to uint64, c Call) (next, walk bool) {
 	if p.near == nil {
 		p.near = new([2]trail)
 	}
-	now := p.seen // records with no time are in the order of the file
+	now := p.seen & orderMask // records with no time are in the order of the file
 	if !c.Start.IsZero() {
-		now = c.Start.UnixNano()
+		now |= c.Start.UnixMilli() << orderBits
 	} else if !c.At.IsZero() {
-		now = c.At.UnixNano()
+		now |= c.At.UnixMilli() << orderBits
 	}
 	number, group := &p.near[0], &p.near[1]
 	own := number.age(to, now)
 	number.put(to, now)
 	group.put(to/8, now)
-	return true, number.walk(to, now, own) || group.walk(to/8, now, own)
+	// A group is called more often than one of its numbers, so the last call to
+	// the number must be that much further away. Without this, lines that get
+	// busier toward the middle of a block look like a walk.
+	return true, number.walk(to, now, own) || group.walk(to/8, now, own/4)
 }
 
 // Result is one customer, or one origid inside a customer, with its score.
@@ -194,13 +214,13 @@ func (p *party) result(now time.Time) Result {
 			a.merge(s)
 		}
 	}
-	return p.describe(&a)
+	return p.describe(&a, now)
 }
 
-func (p *party) describe(all *period) Result {
+func (p *party) describe(all *period, now time.Time) Result {
 	a := &all.all
 	r := Result{
-		Customer: p.customer, Origin: p.origin, Score: all.rate(), Calls: a.Calls, Answered: a.Answered,
+		Customer: p.customer, Origin: p.origin, Score: all.rate(now), Calls: a.Calls, Answered: a.Answered,
 		TalkSeconds: a.TalkSeconds, CallerIDs: a.Callers(), Called: a.Callees(), LastCall: p.last,
 	}
 	r.rest, r.walk = all.blame()
@@ -262,14 +282,19 @@ func (e *Engine) Add(c Call) {
 	if c.At.IsZero() {
 		c.At = time.Now()
 	}
+	if c.Start.IsZero() {
+		// Calls end in another order than they were made. The answer is the
+		// closest thing to the start that a posted call has.
+		c.Start = c.At.Add(-time.Duration(c.Seconds) * time.Second)
+	}
 	if c.At.Unix() < 0 {
 		return
 	}
 	e.calls.Add(1)
 	from, to := digits(c.From), digits(c.To)
-	report, _ := e.party(c.Customer, "").add(c, from, to)
+	report, _ := e.party(c.Customer, "", c.At).add(c, from, to)
 	if c.Origin != "" {
-		if p := e.party(c.Customer, c.Origin); p != nil {
+		if p := e.party(c.Customer, c.Origin, c.At); p != nil {
 			// One bad origid does not make the numbers of the others bad.
 			if own, known := p.add(c, from, to); known {
 				report = own
@@ -281,7 +306,7 @@ func (e *Engine) Add(c Call) {
 	}
 }
 
-func (e *Engine) party(customer, origin string) *party {
+func (e *Engine) party(customer, origin string, at time.Time) *party {
 	k := [2]string{customer, origin}
 	s := &e.shard[(maphash.String(e.seed, customer)^maphash.String(e.seed, origin))%shards]
 	s.mu.RLock()
@@ -312,7 +337,7 @@ func (e *Engine) party(customer, origin string) *party {
 		delete(s.m, quiet)
 		e.evicted.Add(1)
 	}
-	p = &party{customer: customer, origin: origin}
+	p = &party{customer: customer, origin: origin, last: at} // Sweep leaves it alone
 	s.m[k] = p
 	return p
 }
@@ -338,14 +363,22 @@ func (e *Engine) Results(now time.Time) []Result {
 	return out
 }
 
-// Sweep drops parties with no call in the window.
+// Sweep drops parties with no call in the window, and counts again what the
+// others have in it: a party that was busy yesterday is not busy now.
 func (e *Engine) Sweep(now time.Time) {
+	oldest := oldestSlot(now)
 	for i := range e.shard {
 		s := &e.shard[i]
 		s.mu.Lock()
 		for k, p := range s.m {
 			p.mu.Lock()
-			idle := now.Sub(p.last) > Window
+			idle, calls := now.Sub(p.last) > Window, int64(0)
+			for i, x := range p.slot {
+				if x != nil && p.epoch[i] >= oldest {
+					calls += x.all.Calls
+				}
+			}
+			p.calls.Store(calls)
 			p.mu.Unlock()
 			if idle {
 				delete(s.m, k)

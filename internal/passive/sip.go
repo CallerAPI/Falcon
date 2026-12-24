@@ -19,7 +19,8 @@ type message struct {
 	from, to  []byte // user part
 	toTag     bool
 	cseq      []byte // method in CSeq
-	identity  []byte
+	seq       uint32 // number in CSeq
+	origid    string // of the first PASSporT that has one
 }
 
 func parse(b []byte) (m message, ok bool) {
@@ -64,11 +65,16 @@ func parse(b []byte) (m message, ok bool) {
 			if i := bytes.LastIndexByte(value, ' '); i >= 0 {
 				m.cseq = value[i+1:]
 			}
+			m.seq = 0
+			for i := 0; i < len(value) && value[i] >= '0' && value[i] <= '9'; i++ {
+				m.seq = m.seq*10 + uint32(value[i]-'0')
+			}
 		case is(name, "reason", 0):
 			m.analytics = m.analytics || bytes.Contains(value, []byte("v=analytics"))
 		case is(name, "identity", 'y'):
-			if m.identity == nil {
-				m.identity = value
+			// A forwarded call has a div PASSporT too, which has no origid.
+			if m.origid == "" && m.method == "INVITE" {
+				m.origid = origid(value)
 			}
 		}
 	}

@@ -19,7 +19,7 @@ func TestSpamListReadsNumbersAsTheSwitchWritesThem(t *testing.T) {
 		}
 		return f
 	}
-	list := write("spam.csv", "phone\n+12125550100,Other\n\n")
+	list := write("spam.csv", "phone\n\"+12125550100\",Other\n\n")
 	for from, want := range map[string]bool{"+12125550100": true, "12125550100": true, "2125550100": true, "2125550101": false, "": false} {
 		rows := "customer,from,to,seconds,origid\n"
 		for i := range 300 {

@@ -10,6 +10,16 @@ Added
   of the SIP in HEP version 3. `GET /v1/risk` lists the customers, and the
   `customer_risk` webhook fires when one needs a person. Refusals by other
   networks (SIP 603 Network Blocked, 607, 608) count per customer.
+- The score of a customer is right in more cases. Calls to a block of numbers do
+  not look like a dialer when their times are cut to the minute or a whole batch
+  has one `ended_at`. A dialer with long talks keeps its points on
+  `POST /v1/calls`. A live `review` waits until the calls are seven minutes old
+  on average, and `act` two minutes, because the first calls that end are the
+  short ones. Lengths billed in even steps of 6, 30, or 60 seconds do not look
+  like a recording. In a copy of the SIP, a call that is answered while the
+  caller gives up counts as answered, and a call that gets 401 and never comes
+  back is closed within about a minute. `sip_reason` can hold the `Reason`
+  header. `falcon cdr` reads more forms of a time, and a spam list with quotes.
 - Telemetry carries the calling numbers of a customer at `review` or `act`, as
   hourly counts. No customer name, no score, and no called number. A caller ID
   next to the called number stays here too. `FALCON_SHARE=false` turns it off.

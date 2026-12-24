@@ -1,6 +1,9 @@
 package risk
 
-import "math"
+import (
+	"math"
+	"time"
+)
 
 // A big customer hides a small campaign: a thousand bad calls change nothing
 // in the average of fifty thousand. So the calls that share a warning sign
@@ -119,13 +122,28 @@ func (p *period) merge(o *period) {
 	}
 }
 
-func (p *period) rate() Score {
-	best := Rate(&p.all)
+// settled is how old the calls must be on average before they make an alert. A
+// call counts when it ends. So in the first minutes after Falcon starts, or
+// after the customer does, the calls that count are the short ones, and a good
+// customer looks like a review and, for a minute, even like an act.
+var settled = map[Level]time.Duration{LevelReview: 7 * time.Minute, LevelAct: 2 * time.Minute}
+
+// rate is the score of the worst part. now is zero for a file, which has all of
+// its calls.
+func (p *period) rate(now time.Time) Score {
+	judge := func(a *Agg) Score {
+		s := Rate(a)
+		if wait := settled[s.Level]; wait > 0 && !now.IsZero() && now.Sub(time.Unix(a.starts/a.Calls, 0)) < wait {
+			s.Level = LevelWatch
+		}
+		return s
+	}
+	best := judge(&p.all)
 	for i, a := range p.part {
 		if a == nil || a.Calls == p.all.Calls {
 			continue
 		}
-		if s := Rate(a); s.worse(best) {
+		if s := judge(a); s.worse(best) {
 			best = s
 			best.Part, best.PartCalls = partNames[i], a.Calls
 		}

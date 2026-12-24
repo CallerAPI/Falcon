@@ -27,6 +27,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/callerapi/falcon/internal/httpapi"
 	"github.com/callerapi/falcon/internal/score"
@@ -562,23 +563,24 @@ func sanitize(v string) string {
 	return strings.TrimSpace(v)
 }
 
-// ParsePeers reads a comma separated list of IPs and CIDRs.
+// ParsePeers reads a list of IPs and CIDRs with commas or spaces between them.
+// A list with no address in it is an error, because no peers means anyone may
+// send.
 func ParsePeers(list string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
-	for _, item := range strings.Split(list, ",") {
-		item = strings.TrimSpace(item)
-		if item == "" {
-			continue
-		}
+	for _, item := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
 		if p, err := netip.ParsePrefix(item); err == nil {
 			out = append(out, p.Masked())
 			continue
 		}
 		a, err := netip.ParseAddr(item)
 		if err != nil {
-			return nil, fmt.Errorf("sip peers: %q is not an IP or CIDR", item)
+			return nil, fmt.Errorf("%q is not an IP or CIDR", item)
 		}
-		out = append(out, netip.PrefixFrom(a, a.BitLen()))
+		out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+	}
+	if len(out) == 0 && list != "" {
+		return nil, fmt.Errorf("no address in %q", list)
 	}
 	return out, nil
 }

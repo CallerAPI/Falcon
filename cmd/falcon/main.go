@@ -348,11 +348,11 @@ func main() {
 
 // startPassive listens for copies of the switch's SIP. It never answers.
 func startPassive(ctx context.Context, cfg config.Config, api *httpapi.Server) {
-	sw, err := passive.ParseSwitch(cfg.PassiveSwitch)
+	sw, err := sipserver.ParsePeers(cfg.PassiveSwitch)
 	if err != nil {
 		log.Fatalf("falcon passive: FALCON_PASSIVE_SWITCH: %v", err)
 	}
-	peers, err := passive.ParseSwitch(cfg.PassivePeers)
+	peers, err := sipserver.ParsePeers(cfg.PassivePeers)
 	if err != nil {
 		log.Fatalf("falcon passive: FALCON_PASSIVE_PEERS: %v", err)
 	}
@@ -374,7 +374,7 @@ func startPassive(ctx context.Context, cfg config.Config, api *httpapi.Server) {
 func startSIP(ctx context.Context, cfg config.Config, api *httpapi.Server, db *store.SQLite, done chan struct{}) {
 	peers, err := sipserver.ParsePeers(cfg.SIPPeers)
 	if err != nil {
-		log.Fatalf("falcon sip: %v", err)
+		log.Fatalf("falcon sip: FALCON_SIP_PEERS: %v", err)
 	}
 	if len(peers) == 0 && !cfg.SIPListensOnLoopback() {
 		log.Fatalf("falcon sip: FALCON_SIP_LISTEN=%s is not loopback and FALCON_SIP_PEERS is empty. List the switch IPs or CIDRs that may send INVITEs.", cfg.SIPListen)

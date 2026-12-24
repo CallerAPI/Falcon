@@ -4,6 +4,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/callerapi/falcon/internal/risk"
 )
@@ -53,6 +54,27 @@ func TestRingingIsNotTalk(t *testing.T) {
 		"acme,6465550100,4155550127,2,0,603 Network Blocked\n", nil)
 	if len(got) != 5 || got[0].Answered || got[0].Unassigned || !got[1].Unassigned || !got[2].Unassigned || got[3].Seconds != 31 || !got[4].Blocked {
 		t.Errorf("%+v", got)
+	}
+}
+
+func TestSecondsAndTimesOfOtherSystems(t *testing.T) {
+	for in, want := range map[string]int{"75.4": 75, "0.4": 1, "0.0": 0, "": 0, "NaN": -1, "-1": -1, "inf": -1} {
+		got, ok := seconds(in)
+		if !ok {
+			got = -1
+		}
+		if got != want {
+			t.Errorf("seconds %q: %d, want %d", in, got, want)
+		}
+	}
+	want := time.Date(2026, 12, 22, 10, 0, 7, 0, time.UTC)
+	for _, in := range []string{
+		"2026-12-22 10:00:07", "2026-12-22T10:00:07Z", "2026-12-22 11:00:07+01:00", "2026-12-22 05:00:07.25-05",
+		"2026-12-22 11:00:07 +0100", "1797933607", "1797933607000", "1797933607000000",
+	} {
+		if got := when(in); !got.Truncate(time.Second).Equal(want) {
+			t.Errorf("time %q: %v", in, got)
+		}
 	}
 }
 

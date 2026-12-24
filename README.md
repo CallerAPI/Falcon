@@ -386,6 +386,9 @@ curl -X POST -H 'X-Falcon-Token: ...' -H 'Content-Type: application/json' \
    "sip_code": 603, "sip_reason": "Network Blocked", "origid": ""}]'
 ```
 
+`sip_reason` is the text of the answer or its `Reason` header. Falcon counts
+`Network Blocked` and `v=analytics` as a refusal by analytics.
+
 The answer counts the calls as `taken` and `skipped`. The score looks at the
 last hour in steps of ten minutes, so a call that ended more than 50 minutes
 ago can be skipped. Score older calls with `falcon cdr`.
@@ -459,21 +462,46 @@ The customer gets the score of its worst part.
 `customer_risk` webhook and show on the Overview. Falcon never blocks a
 customer from this score. A customer needs 200 calls in the hour to get one.
 
+A call counts when it ends. So right after Falcon starts, or after a customer
+does, Falcon knows mostly the short calls. A live `review` therefore waits until
+the calls are seven minutes old on average, which is about 14 minutes of steady
+traffic. `act` waits until they are two minutes old. Until then the customer
+shows as `watch`. Calls that are scored on their own wait the same way, so a
+campaign that a customer starts later can take as long.
+
 **Limits.** A careful caller with few calls and a real number looks like a
 small office, and rented numbers mixed into a lot of good traffic look like a
 phone company. Only outside evidence finds those: the spam list, refusals, or
 an `origid`. Every address that sends you calls gets a score, also a carrier
 that delivers calls to your numbers. Calls that reach a block of numbers in no
-order got no points for numbers in sequence in our tests, but many short calls
-can still bring that carrier to `watch` or `review`. At `review` or `act` the
-calling numbers on such a carrier trunk are reported too, and those are people
-and companies who called you, not numbers of a customer. A dialer that shuffles its
-list gets no points for the sequence either. One that walks a hundred ranges
-at once can lose some or all of them, and so can one that makes 20,000 calls
-an hour in one range when you post finished calls, because those carry no
-start time. A company that alerts all its own desk phones in order can show
-`review`. The levels were set on simulated traffic, so compare the first
-report with the customers you already know.
+order got at most 6 of the 35 points for numbers in sequence in our tests, but
+many short calls can still bring that carrier to `watch` or `review`. At
+`review` or `act` the calling numbers on such a carrier trunk are reported too,
+and those are people and companies who called you, not numbers of a customer.
+
+Some dialers keep their numbers out of sequence. One that shuffles its list or
+calls every second number gets no points for the sequence. One that walks a
+hundred ranges at once can lose some or all of them. So can one that goes to a
+new range after fewer than 200 numbers in a row, or calls the same 200 numbers
+ten times an hour. When you post finished calls, Falcon does not know when they
+started. Then a dialer can lose points above 10,000 calls an hour in one range,
+and above 5,000 when the times are cut to the minute. With one time for a whole
+batch it can lose them at any rate, so give each call its own `ended_at`. A
+dialer that knows these rules can also stay below them with its caller IDs: from
+the exchange next door, on several calls each, or hidden.
+
+Some good calls are in sequence. A company that alerts all its own desk phones
+in order can show `review`, and so can a switch that rings a few hundred lines
+in turn. In a file, 20 lines in turn are enough for `watch`. A file with no time
+column must be in the order of the calls. Sorted by the called number, calls to
+a block of numbers look like a dialer.
+
+Lengths that are rounded up to half a minute or more hide short calls and many
+recordings. Steps of 10 or 15 seconds, or a first step of 30 or 60 seconds with
+steps of 6 after it, can make normal calls look like a recording. Use the real
+length if the switch has it. The levels were set on simulated traffic, so
+compare the first report with the customers you already know.
+
 Scores and customer names stay in memory on this host. The calling numbers of a
 customer at `review` or `act` are part of [telemetry](#telemetry-on-by-default-called-party-redacted)
 while `FALCON_SHARE` is on. `falcon cdr` sends nothing.

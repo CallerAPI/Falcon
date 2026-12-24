@@ -139,12 +139,121 @@ func TestWhatARefusalMeans(t *testing.T) {
 	}
 }
 
+// The first vendor does not know the number and the second one says it is busy.
+// A refusal of anything but the INVITE says nothing about the call.
+func TestLaterAnswersOfAVendor(t *testing.T) {
+	for name, c := range map[string]struct {
+		last, method string
+		unassigned   bool
+	}{
+		"busy at the second vendor": {"SIP/2.0 486 Busy Here", "INVITE", false},
+		"no route at the second":    {"SIP/2.0 503 Service Unavailable", "INVITE", true},
+		"a refused CANCEL":          {"SIP/2.0 608 Rejected", "CANCEL", true},
+	} {
+		got := play(t,
+			step{customer, sw, 0, msg(invite, "1", "INVITE", "")},
+			step{vendor, sw, 1, msg("SIP/2.0 404 Not Found", "v1", "INVITE", "")},
+			step{vendor, sw, 2, msg(c.last, "v2", c.method, "")},
+			step{sw, customer, 3, msg("SIP/2.0 503 Service Unavailable", "1", "INVITE", "")},
+		)
+		if len(got) != 1 || got[0].Unassigned != c.unassigned || got[0].Blocked {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// Two customers send a call with the same two numbers at the same moment. The
+// refusal is about the numbers, so both have it, also when one ends first.
+func TestOnePairOfNumbersFromTwoCustomers(t *testing.T) {
+	other := netip.MustParseAddr("203.0.113.8")
+	failed := "SIP/2.0 503 Service Unavailable"
+	for _, first := range []string{"1", "2"} {
+		from, second := map[string]netip.Addr{"1": customer, "2": other}, map[string]string{"1": "2", "2": "1"}[first]
+		got := play(t,
+			step{customer, sw, 0, msg(invite, "1", "INVITE", "")},
+			step{other, sw, 1, msg(invite, "2", "INVITE", "")},
+			// The vendor leg writes the called number with dashes.
+			step{vendor, sw, 2, strings.Replace(msg("SIP/2.0 404 Not Found", "v", "INVITE", ""), callee, callee[:5]+"-"+callee[5:8]+"-"+callee[8:], 1)},
+			step{sw, from[first], 3, msg(failed, first, "INVITE", "")},
+			step{vendor, sw, 4, msg("SIP/2.0 608 Rejected", "w", "INVITE", "")},
+			step{sw, from[second], 5, msg(failed, second, "INVITE", "")},
+		)
+		if len(got) != 2 || !got[0].Unassigned || got[0].Blocked || !got[1].Unassigned || !got[1].Blocked {
+			t.Errorf("call %s ends first: %+v", first, got)
+		}
+	}
+}
+
+// The caller gives up at the moment the other side answers. The CANCEL has no
+// effect then, and the BYE ends the call.
+func TestCancelThatCrossesTheAnswer(t *testing.T) {
+	got := play(t,
+		step{customer, sw, 0, msg(invite, "1", "INVITE", "")},
+		step{customer, sw, 9 * time.Second, msg("CANCEL sip:x@h SIP/2.0", "1", "CANCEL", "")},
+		step{sw, customer, 9 * time.Second, msg("SIP/2.0 200 OK", "1", "INVITE", "")},
+		step{customer, sw, 10 * time.Second, msg("BYE sip:x@h SIP/2.0", "1", "BYE", "")},
+	)
+	if len(got) != 1 || !got[0].Answered || got[0].Seconds != 1 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// A scanner gets 401 and never sends the INVITE again. Its calls must not fill
+// the table for as long as a phone can ring. A phone that does send it again can.
+func TestAChallengeNobodyAnswersIsClosedSoon(t *testing.T) {
+	for _, again := range []bool{false, true} {
+		var got []risk.Call
+		tr := NewTracker([]netip.Prefix{netip.PrefixFrom(sw, 32)}, func(c risk.Call) { got = append(got, c) })
+		tr.Handle(packet(t, customer, sw, t0, msg(invite, "1", "INVITE", "")))
+		tr.Handle(packet(t, sw, customer, t0, msg("SIP/2.0 401 Unauthorized", "1", "INVITE", "")))
+		tr.Sweep(t0.Add(quietMax))
+		if tr.Open() != 1 {
+			t.Fatal("closed too early")
+		}
+		if again {
+			tr.Handle(packet(t, customer, sw, t0, msg(invite, "1", "INVITE", "")))
+		}
+		tr.Sweep(t0.Add(quietMax + time.Second))
+		if want := map[bool]int{true: 1}[again]; tr.Open() != want || len(got) != 1-want {
+			t.Errorf("sent again %v: %d open, %+v", again, tr.Open(), got)
+		}
+	}
+}
+
+// The switch sends the 401 again when the ACK is lost. The phone has sent its
+// credentials by then, and it can ring for longer than quietMax.
+func TestALateCopyOfTheChallenge(t *testing.T) {
+	second := func(sip string) string { return strings.Replace(sip, "CSeq: 1", "CSeq: 2", 1) }
+	var got []risk.Call
+	tr := NewTracker([]netip.Prefix{netip.PrefixFrom(sw, 32)}, func(c risk.Call) { got = append(got, c) })
+	tr.Handle(packet(t, customer, sw, t0, msg(invite, "1", "INVITE", "")))
+	tr.Handle(packet(t, sw, customer, t0, msg("SIP/2.0 401 Unauthorized", "1", "INVITE", "")))
+	tr.Handle(packet(t, customer, sw, t0, second(msg(invite, "1", "INVITE", ""))))
+	tr.Handle(packet(t, sw, customer, t0.Add(time.Second), msg("SIP/2.0 401 Unauthorized", "1", "INVITE", "")))
+	tr.Sweep(t0.Add(time.Minute))
+	tr.Handle(packet(t, sw, customer, t0.Add(70*time.Second), second(msg("SIP/2.0 200 OK", "1", "INVITE", ""))))
+	tr.Handle(packet(t, customer, sw, t0.Add(80*time.Second), msg("BYE sip:x@h SIP/2.0", "1", "BYE", "")))
+	if len(got) != 1 || !got[0].Answered || got[0].Seconds != 10 {
+		t.Errorf("%+v", got)
+	}
+	// Credentials can be wrong, and then nobody comes back.
+	tr.Handle(packet(t, customer, sw, t0, msg(invite, "2", "INVITE", "")))
+	tr.Handle(packet(t, sw, customer, t0, msg("SIP/2.0 407 Proxy Authentication Required", "2", "INVITE", "")))
+	tr.Handle(packet(t, customer, sw, t0, second(msg(invite, "2", "INVITE", ""))))
+	tr.Handle(packet(t, sw, customer, t0, second(msg("SIP/2.0 407 Proxy Authentication Required", "2", "INVITE", ""))))
+	if tr.Sweep(t0.Add(quietMax + time.Second)); tr.Open() != 0 {
+		t.Error("still open")
+	}
+}
+
 // The customer writes its own INVITE, so a name in it proves nothing.
 func TestOrigidCountsAndACustomerCanNotNameItself(t *testing.T) {
 	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"attest":"A","origid":"de305d54-75b4","iat":1}`))
+	// The div PASSporT of a forwarded call comes first and has no origid.
+	div := "Identity: e30." + base64.RawURLEncoding.EncodeToString([]byte(`{"div":{"tn":"1"},"iat":1}`)) + ".sig;ppt=div\r\n"
 	got := play(t,
-		step{customer, sw, 0, msg(invite, "1", "INVITE", "X-Falcon-Customer: acme\r\nIdentity: e30."+claims+".sig;info=<https://x>;alg=ES256\r\n")},
-		step{customer, sw, 1, msg("CANCEL sip:x@h SIP/2.0", "1", "CANCEL", "")},
+		step{customer, sw, 0, msg(invite, "1", "INVITE", "X-Falcon-Customer: acme\r\n"+div+"Identity: e30."+claims+".sig;info=<https://x>;alg=ES256\r\n")},
+		step{sw, customer, 1, msg("SIP/2.0 487 Request Terminated", "1", "INVITE", "")},
 	)
 	if len(got) != 1 || got[0].Origin != "de305d54-75b4" || got[0].Customer != customer.String() {
 		t.Errorf("%+v", got)
@@ -161,6 +270,17 @@ func TestLostByeIsClosedBySweep(t *testing.T) {
 	}
 	tr.Sweep(t0.Add(ringMax + time.Second))
 	if len(got) != 1 || got[0].Answered || tr.Open() != 0 {
+		t.Errorf("%+v", got)
+	}
+	// A call that was answered can take longer than that.
+	tr.Handle(packet(t, customer, sw, t0, msg(invite, "2", "INVITE", "")))
+	tr.Handle(packet(t, sw, customer, t0, msg("SIP/2.0 200 OK", "2", "INVITE", "")))
+	tr.Sweep(t0.Add(talkMax))
+	if len(got) != 1 || tr.Open() != 1 {
+		t.Fatal("an answered call was closed too early")
+	}
+	tr.Sweep(t0.Add(talkMax + time.Second))
+	if len(got) != 2 || !got[1].Answered || tr.Open() != 0 {
 		t.Errorf("%+v", got)
 	}
 }
@@ -230,20 +350,9 @@ func TestListenerUsesItsOwnClockAndPeers(t *testing.T) {
 		t.Fatalf("%v", s)
 	}
 	l.handle(withKey(long), sw)
-	l.handle(withKey(msg("CANCEL sip:x@h SIP/2.0", "1", "CANCEL", "")), sw)
+	l.handle(withKey(msg("BYE sip:x@h SIP/2.0", "1", "BYE", "")), sw)
 	if len(got) != 1 || time.Since(got[0].At) > time.Minute || len(got[0].From) != 32 {
 		t.Errorf("%+v", got)
-	}
-}
-
-func TestAListWithNoAddressIsRefused(t *testing.T) {
-	for _, s := range []string{",", " , ", "198.51.100.1,nonsense"} {
-		if ps, err := ParseSwitch(s); err == nil {
-			t.Errorf("%q gave %v", s, ps)
-		}
-	}
-	if ps, err := ParseSwitch("198.51.100.1, 2001:db8::/32"); err != nil || len(ps) != 2 {
-		t.Errorf("%v %v", ps, err)
 	}
 }
 

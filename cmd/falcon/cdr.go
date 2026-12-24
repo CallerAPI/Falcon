@@ -91,7 +91,7 @@ func numbers(path string) (map[string]bool, error) {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		n, _, _ := strings.Cut(sc.Text(), ",")
-		if n = strings.TrimSpace(n); n != "" {
+		if n = strings.Trim(n, "\ufeff\"' \t"); n != "" {
 			out[risk.E164(n)] = true
 		}
 	}

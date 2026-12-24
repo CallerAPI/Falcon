@@ -140,9 +140,8 @@ func (n *Numbers) Hour(start time.Time) []NumberCount {
 	return out
 }
 
-// steadyMarks is how many marks in a row a review needs. After a cold start
-// the first minutes hold mostly short calls, and a good customer can touch
-// review for four of them. Act counts at once.
+// steadyMarks is how many marks in a row a review needs, because a good
+// customer can touch review for a few minutes. Act counts at once.
 const steadyMarks = 5
 
 // steady counts the minutes in a row that a group of calls is bad.

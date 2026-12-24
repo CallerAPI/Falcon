@@ -6,7 +6,9 @@ package risk
 import (
 	"math"
 	"math/bits"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -34,6 +36,23 @@ type Call struct {
 	Trap bool
 }
 
+// Refused marks what a refusal says about the call. code is the SIP status, and
+// reason the words that came with it. A plain 603 is a person who declined. US
+// networks must send Network Blocked or v=analytics when their analytics
+// blocked the call (ATIS-1000099, 47 CFR 64.1200(k)(9)).
+func (c *Call) Refused(code int, reason string) {
+	switch code {
+	case 404, 410, 484, 604:
+		c.Unassigned = true
+	case 486, 600:
+		c.Unassigned = false // it is busy, so the vendor that did not know it was wrong
+	case 607, 608:
+		c.Blocked = true
+	}
+	reason = strings.ToLower(reason)
+	c.Blocked = c.Blocked || strings.Contains(reason, "network blocked") || strings.Contains(reason, "v=analytics")
+}
+
 const (
 	// ShortSeconds is the industry line for a short duration call.
 	ShortSeconds = 6
@@ -54,12 +73,14 @@ type Agg struct {
 	// NeighborTalk is how many of those became a conversation.
 	Neighbor, NeighborTalk int64
 
+	starts           int64 // the sum of the start times, for live calls only
 	dur              [durBins]uint32
 	callers, callees hll
 }
 
 func (a *Agg) add(c Call, from, to uint64, sequential, neighbor bool) {
 	a.Calls++
+	a.starts += c.Start.Unix()
 	if c.Answered {
 		a.Answered++
 		a.TalkSeconds += int64(c.Seconds)
@@ -127,6 +148,7 @@ func (a *Agg) Merge(b *Agg) {
 	a.Neighbor += b.Neighbor
 	a.NeighborTalk += b.NeighborTalk
 	a.InvalidCaller += b.InvalidCaller
+	a.starts += b.starts
 	for i := range a.dur {
 		a.dur[i] += b.dur[i]
 	}
@@ -142,7 +164,16 @@ func (a *Agg) Callees() int64 { return min(a.callees.count(), a.Calls) }
 // length, above what the lengths around it hold. People do not do that. A
 // recording does, and it shows inside a customer's normal calls too.
 func (a *Agg) sameLength() (share float64, seconds int) {
-	const w = 3 // seconds in the pile
+	w := 3 // seconds in the pile
+	// Billed seconds are often rounded up. In steps of six the pile is one step.
+	// In steps of half a minute or more all calls are on a few piles, and that
+	// says nothing, unless nearly all of them are on the same one.
+	switch {
+	case a.inSteps(30) && float64(slices.Max(a.dur[:durBins-1])) < .9*float64(a.Long):
+		return 0, 0
+	case a.inSteps(6):
+		w = 6
+	}
 	sum := func(from, to int) (n float64) {
 		for i := from; i < to; i++ {
 			n += float64(a.dur[i])
@@ -151,9 +182,9 @@ func (a *Agg) sameLength() (share float64, seconds int) {
 	}
 	best := 0.0
 	// The last bin holds every longer call, so it is not a length.
-	for i := ShortSeconds + 1; i+w < durBins-1; i++ {
+	for i := ShortSeconds + 1; i+w <= durBins-1; i++ {
 		lo, hi := max(i-2*w, ShortSeconds+1), min(i+3*w, durBins-1)
-		around := (sum(lo, i) + sum(i+w, hi)) / float64(hi-lo-w) * w
+		around := (sum(lo, i) + sum(i+w, hi)) / float64(hi-lo-w) * float64(w)
 		if n := sum(i, i+w) - around; n > best {
 			best, seconds = n, i+1
 		}
@@ -161,7 +192,23 @@ func (a *Agg) sameLength() (share float64, seconds int) {
 	if best < 50 {
 		return 0, 0
 	}
+	if w == 6 {
+		seconds = (seconds + 4) / 6 * 6 // the step in the pile
+	}
 	return best / float64(a.Long), seconds
+}
+
+// inSteps reports whether nearly all lengths are a multiple of step seconds.
+func (a *Agg) inSteps(step int) bool {
+	on, off := uint32(0), uint32(0)
+	for s, n := range a.dur[:durBins-1] {
+		if s%step == 0 {
+			on += n
+		} else {
+			off += n
+		}
+	}
+	return off*20 < on
 }
 
 // digits packs a phone number into an integer. Ten digits with no plus are
@@ -209,10 +256,12 @@ func nanp(n uint64) (uint64, bool) {
 }
 
 // validNANP checks the shape only: no area code or exchange starts with 0
-// or 1, none is an N11 code, and no area code has 9 in the middle.
+// or 1, none is an N11 code, and no area code has 9 in the middle. A toll free
+// number (800, 822 to 888) may have an N11 exchange, such as 800 411.
 func validNANP(n uint64) bool {
 	npa, nxx := n/1_000_0000, n/10000%1000
-	return npa >= 200 && npa%100 != 11 && npa/10%10 != 9 && nxx >= 200 && nxx%100 != 11
+	tollFree := npa/100 == 8 && npa%100%11 == 0
+	return npa >= 200 && npa%100 != 11 && npa/10%10 != 9 && nxx >= 200 && (nxx%100 != 11 || tollFree)
 }
 
 // hll is a HyperLogLog with 1024 registers.

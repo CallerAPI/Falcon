@@ -58,16 +58,18 @@ func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 	for _, c := range in {
 		// A clock that runs ahead must not open a window in the future. A call
 		// from before the window can not count, so it is not reported as taken.
-		if c.Customer = strings.TrimSpace(c.Customer); c.Customer == "" || c.To == "" || c.Seconds < 0 || c.EndedAt.After(now.Add(time.Minute)) || (!c.EndedAt.IsZero() && !risk.InWindow(c.EndedAt, now)) {
+		if c.Customer = strings.TrimSpace(c.Customer); c.Customer == "" || c.To == "" || c.Seconds < 0 || c.Seconds > 1e7 || c.EndedAt.After(now.Add(time.Minute)) || (!c.EndedAt.IsZero() && !risk.InWindow(c.EndedAt, now)) {
 			continue
 		}
-		s.Risk.Add(risk.Call{
+		call := risk.Call{
 			Customer: clipStr(c.Customer, 64), Origin: clipStr(c.Origin, 64), From: clipStr(c.From, 32), To: clipStr(c.To, 32),
 			At: c.EndedAt, Answered: c.Seconds > 0, Seconds: c.Seconds,
-			Unassigned: c.Code == 404 || c.Code == 410 || c.Code == 484 || c.Code == 604,
-			Blocked:    c.Code == 607 || c.Code == 608 || c.Code == 603 && strings.EqualFold(strings.TrimSpace(c.Reason), "Network Blocked"),
-			Listed:     s.ListedNumber(c.From), Trap: s.TrapNumber(c.To),
-		})
+			Listed: s.ListedNumber(c.From), Trap: s.TrapNumber(c.To),
+		}
+		if !call.Answered {
+			call.Refused(c.Code, c.Reason)
+		}
+		s.Risk.Add(call)
 		taken++
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"taken": taken, "skipped": len(in) - taken})

@@ -1,11 +1,8 @@
 package passive
 
 import (
-	"bytes"
-	"fmt"
 	"hash/maphash"
 	"net/netip"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,9 +15,11 @@ const (
 	// maxOpen bounds the calls in progress that are kept, per shard.
 	maxOpen = 20000
 	// An attempt with no final answer after ringMax, or a call with no BYE
-	// after talkMax, is closed as it stands.
-	ringMax = 5 * time.Minute
-	talkMax = 4 * time.Hour
+	// after talkMax, is closed as it stands. After quietMax an attempt is
+	// closed when the caller had to send the INVITE again or gave up.
+	ringMax  = 5 * time.Minute
+	quietMax = 32 * time.Second
+	talkMax  = 4 * time.Hour
 )
 
 // open is a call in progress, seen from the customer's side of the switch.
@@ -29,6 +28,8 @@ type open struct {
 	call     risk.Call
 	peer     netip.Addr
 	answered time.Time
+	limit    time.Time // Sweep closes the call after this
+	seq      uint32    // the CSeq number of the last INVITE
 	done     bool
 }
 
@@ -36,8 +37,10 @@ type trackShard struct {
 	mu   sync.Mutex
 	byID map[uint64]*open
 	// byPair finds the customer's call for a leg toward a vendor. The
-	// switch gives that leg a new Call-ID, so the two numbers join them.
-	byPair map[uint64]*open
+	// switch gives that leg a new Call-ID, so the two numbers join them. Two
+	// customers can have the same pair up at once. A refusal is about the
+	// numbers, so it counts for both.
+	byPair map[uint64][2]*open
 }
 
 // Tracker turns SIP messages into finished calls.
@@ -60,18 +63,9 @@ type Tracker struct {
 func NewTracker(sw []netip.Prefix, emit func(risk.Call)) *Tracker {
 	t := &Tracker{Switch: sw, Emit: emit, seed: maphash.MakeSeed()}
 	for i := range t.shard {
-		t.shard[i].byID, t.shard[i].byPair = map[uint64]*open{}, map[uint64]*open{}
+		t.shard[i].byID, t.shard[i].byPair = map[uint64]*open{}, map[uint64][2]*open{}
 	}
 	return t
-}
-
-func (t *Tracker) isSwitch(a netip.Addr) bool {
-	for _, p := range t.Switch {
-		if p.Contains(a) {
-			return true
-		}
-	}
-	return false
 }
 
 // Handle reads one copied message.
@@ -83,7 +77,7 @@ func (t *Tracker) Handle(p Packet) {
 	if p.At.IsZero() {
 		p.At = time.Now()
 	}
-	fromSwitch, toSwitch := t.isSwitch(p.Src), t.isSwitch(p.Dst)
+	fromSwitch, toSwitch := contains(t.Switch, p.Src), contains(t.Switch, p.Dst)
 	if fromSwitch == toSwitch {
 		return // between two nodes of the switch, or not ours
 	}
@@ -101,28 +95,41 @@ func (t *Tracker) Handle(p Packet) {
 	}
 	if o == nil || o.peer != peer {
 		// A leg toward a vendor. Only a refusal says anything new.
-		if toSwitch && m.status >= 400 {
+		if toSwitch && m.status >= 400 && string(m.cseq) == "INVITE" {
+			legs := [2]*open{o}
 			if o == nil {
-				o = t.findPair(m)
+				legs = t.findPair(m)
 			}
-			t.vendorAnswer(o, m)
+			for _, o := range legs {
+				t.vendorAnswer(o, m)
+			}
 		}
 		return
 	}
+	invite := string(m.cseq) == "INVITE"
 	switch {
-	case m.method == "BYE", m.method == "CANCEL", m.status >= 200 && string(m.cseq) == "BYE":
+	case m.method == "BYE", m.status >= 200 && string(m.cseq) == "BYE":
 		// The answer to a BYE counts too, in case the copy of the BYE is lost.
 		t.finish(id, o, p.At)
-	case m.status >= 200 && m.status < 300 && string(m.cseq) == "INVITE":
+	case m.method == "CANCEL", invite && (m.status == 401 || m.status == 407 || m.status == 422):
+		// After 401, 407, and 422 the phone sends the INVITE again with the
+		// same Call-ID, and a scanner does not. After a CANCEL comes 487, or
+		// the 200 that was already on its way. A late copy of the 401 has the
+		// number of the first INVITE, and by then the phone can be ringing.
 		o.mu.Lock()
-		if o.answered.IsZero() {
-			o.answered = p.At
+		if o.answered.IsZero() && o.seq == m.seq {
+			o.limit = p.At.Add(quietMax)
 		}
 		o.mu.Unlock()
-	case m.status >= 300 && m.status != 401 && m.status != 407 && m.status != 422 && string(m.cseq) == "INVITE":
-		// After 401, 407, and 422 the phone sends the INVITE again with the
-		// same Call-ID. Once the call is answered, a refusal is the answer to
-		// a re-INVITE, such as a fax offer or a hold, and the call goes on.
+	case invite && m.status >= 200 && m.status < 300:
+		o.mu.Lock()
+		if o.answered.IsZero() {
+			o.answered, o.limit = p.At, p.At.Add(talkMax)
+		}
+		o.mu.Unlock()
+	case invite && m.status >= 300:
+		// Once the call is answered, a refusal is the answer to a re-INVITE,
+		// such as a fax offer or a hold, and the call goes on.
 		o.mu.Lock()
 		ringing := o.answered.IsZero()
 		if ringing {
@@ -137,28 +144,22 @@ func (t *Tracker) Handle(p Packet) {
 
 // note marks what a refusal says about the call.
 func note(c *risk.Call, m message) {
-	switch m.status {
-	case 404, 410, 484, 604:
-		c.Unassigned = true
-	case 607, 608:
-		c.Blocked = true
-	case 603:
-		// A plain 603 is a person who declined. US networks must send this
-		// phrase or a Reason header when their analytics blocked the call
-		// (ATIS-1000099, 47 CFR 64.1200(k)(9)).
-		if bytes.EqualFold(m.reason, []byte("Network Blocked")) {
-			c.Blocked = true
-		}
-	}
+	c.Refused(m.status, string(m.reason))
 	c.Blocked = c.Blocked || m.analytics
 }
 
 func (t *Tracker) begin(id uint64, p Packet, m message) {
 	s := &t.shard[id%trackShards]
 	s.mu.Lock()
-	if s.byID[id] != nil {
+	if o := s.byID[id]; o != nil {
 		s.mu.Unlock()
-		return // a retransmission, or the same INVITE again with credentials
+		// A retransmission, or the same INVITE again with credentials.
+		o.mu.Lock()
+		if o.seq = m.seq; o.answered.IsZero() {
+			o.limit = p.At.Add(ringMax)
+		}
+		o.mu.Unlock()
+		return
 	}
 	if len(s.byID) >= maxOpen {
 		s.mu.Unlock()
@@ -167,19 +168,16 @@ func (t *Tracker) begin(id uint64, p Packet, m message) {
 	}
 	// The customer is the address the call came from. A header would be the
 	// customer's own word: this is its INVITE, before the switch touched it.
-	c := risk.Call{Customer: p.Src.String(), From: string(m.from), To: string(m.to), At: p.At}
-	if m.identity != nil {
-		c.Origin = origid(m.identity)
-	}
+	c := risk.Call{Customer: p.Src.String(), From: string(m.from), To: string(m.to), Origin: m.origid, At: p.At}
 	c.Listed = t.Listed != nil && t.Listed(c.From)
 	c.Trap = t.Trap != nil && t.Trap(c.To)
-	o := &open{peer: p.Src, call: c}
+	o := &open{peer: p.Src, call: c, seq: m.seq, limit: p.At.Add(ringMax)}
 	s.byID[id] = o
 	s.mu.Unlock()
 	pair := t.pair(m)
 	ps := &t.shard[pair%trackShards]
 	ps.mu.Lock()
-	ps.byPair[pair] = o
+	ps.byPair[pair] = [2]*open{o, ps.byPair[pair][0]}
 	ps.mu.Unlock()
 }
 
@@ -201,7 +199,7 @@ func (t *Tracker) find(id uint64) *open {
 	return s.byID[id]
 }
 
-func (t *Tracker) findPair(m message) *open {
+func (t *Tracker) findPair(m message) [2]*open {
 	pair := t.pair(m)
 	s := &t.shard[pair%trackShards]
 	s.mu.Lock()
@@ -209,20 +207,22 @@ func (t *Tracker) findPair(m message) *open {
 	return s.byPair[pair]
 }
 
-// pair hashes the last ten digits of both numbers, so a tech prefix or a
-// missing country code on the vendor leg does not matter.
+// pair hashes the last ten digits of both numbers, so a tech prefix, a missing
+// country code, or dashes on the vendor leg do not matter.
 func (t *Tracker) pair(m message) uint64 {
-	var b [21]byte
-	copy(b[:10], last10(m.from))
-	copy(b[11:], last10(m.to))
+	var b [20]byte
+	last10(b[:10], m.from)
+	last10(b[10:], m.to)
 	return maphash.Bytes(t.seed, b[:])
 }
 
-func last10(b []byte) []byte {
-	if len(b) > 10 {
-		return b[len(b)-10:]
+func last10(out, number []byte) {
+	for i, j := len(number)-1, 9; i >= 0 && j >= 0; i-- {
+		if c := number[i]; c >= '0' && c <= '9' {
+			out[j] = c
+			j--
+		}
 	}
-	return b
 }
 
 func (t *Tracker) finish(id uint64, o *open, at time.Time) {
@@ -254,7 +254,14 @@ func (t *Tracker) forget(id uint64, o *open, c risk.Call) {
 	pair := t.pair(message{from: []byte(c.From), to: []byte(c.To)})
 	s = &t.shard[pair%trackShards]
 	s.mu.Lock()
-	if s.byPair[pair] == o {
+	two := s.byPair[pair]
+	if two[1] == o {
+		two[1] = nil
+	}
+	if two[0] == o {
+		two[0], two[1] = two[1], nil
+	}
+	if s.byPair[pair] = two; two[0] == nil {
 		delete(s.byPair, pair)
 	}
 	s.mu.Unlock()
@@ -268,11 +275,7 @@ func (t *Tracker) Sweep(now time.Time) {
 		s.mu.Lock()
 		for id, o := range s.byID {
 			o.mu.Lock()
-			limit := o.call.At.Add(ringMax)
-			if !o.answered.IsZero() {
-				limit = o.answered.Add(talkMax)
-			}
-			if now.After(limit) {
+			if now.After(o.limit) {
 				stale[id] = o
 			}
 			o.mu.Unlock()
@@ -297,24 +300,3 @@ func (t *Tracker) Open() int {
 }
 
 func (t *Tracker) Dropped() int64 { return t.dropped.Load() }
-
-// ParseSwitch reads a comma separated list of addresses and networks. A list
-// with no address in it is an error, because no peers means anyone may send.
-func ParseSwitch(s string) ([]netip.Prefix, error) {
-	var out []netip.Prefix
-	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
-		if a, err := netip.ParseAddr(f); err == nil {
-			out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
-			continue
-		}
-		p, err := netip.ParsePrefix(f)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p.Masked())
-	}
-	if len(out) == 0 && s != "" {
-		return nil, fmt.Errorf("no address in %q", s)
-	}
-	return out, nil
-}

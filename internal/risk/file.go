@@ -76,7 +76,7 @@ func (b *Batch) Results() []DayResult {
 		for _, a := range p.hours {
 			p.total.merge(a)
 		}
-		r := DayResult{Result: p.describe(&p.total), ScoredCalls: p.total.all.Calls}
+		r := DayResult{Result: p.describe(&p.total, time.Time{}), ScoredCalls: p.total.all.Calls}
 		worst := int64(0)
 		for h, a := range p.hours {
 			if h <= 0 {
@@ -84,7 +84,7 @@ func (b *Batch) Results() []DayResult {
 			}
 			// Of two hours that are as bad, the first one, so the same file
 			// gives the same report.
-			if s := a.rate(); s.worse(r.Score) || worst != 0 && h < worst && !r.Score.worse(s) {
+			if s := a.rate(time.Time{}); s.worse(r.Score) || worst != 0 && h < worst && !r.Score.worse(s) {
 				r.Score, r.WorstHour, r.ScoredCalls, worst = s, time.Unix(h*3600, 0).UTC(), a.all.Calls, h
 			}
 		}
