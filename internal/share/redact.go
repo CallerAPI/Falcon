@@ -295,18 +295,19 @@ func (s scrubber) sip(raw string) string {
 	lines := unfold(strings.Split(headerPart, "\n"))
 	out := make([]string, 0, len(lines))
 	for i, line := range lines {
-		if i == 0 {
-			out = append(out, s.text(redactStartLine(line)))
-			continue
-		}
 		name, value, ok := strings.Cut(line, ":")
-		if !ok {
-			out = append(out, s.text(line))
-			continue
-		}
 		canon := strings.ToLower(strings.TrimSpace(name))
 		if full, ok := compact[canon]; ok {
 			canon = full
+		}
+		// A message with no start line can begin with one of these headers.
+		if i == 0 && !droppedHeaders[canon] && !calledPartyHeaders[canon] {
+			out = append(out, s.text(redactStartLine(line)))
+			continue
+		}
+		if !ok {
+			out = append(out, s.text(line))
+			continue
 		}
 		switch {
 		case droppedHeaders[canon]:
@@ -335,7 +336,8 @@ func (s scrubber) sip(raw string) string {
 func unfold(lines []string) []string {
 	var b strings.Builder
 	for _, l := range lines {
-		if l == "" {
+		// White space only is a fold, but at the top there is no line to fold.
+		if l == "" || b.Len() == 0 && strings.TrimSpace(l) == "" {
 			continue
 		}
 		if (l[0] == ' ' || l[0] == '\t') && b.Len() > 0 {
@@ -353,11 +355,11 @@ func unfold(lines []string) []string {
 // passes, and so does the * of OPTIONS.
 func redactStartLine(line string) string {
 	parts := strings.Fields(line)
-	if len(parts) == 0 || strings.EqualFold(parts[0], "SIP/2.0") {
+	if len(parts) == 0 || asciiLower(parts[0]) == "sip/2.0" {
 		return line
 	}
 	method, rest, version := redactParams(parts[0]), parts[1:], ""
-	if n := len(rest) - 1; n >= 0 && strings.EqualFold(rest[n], "SIP/2.0") {
+	if n := len(rest) - 1; n >= 0 && asciiLower(rest[n]) == "sip/2.0" {
 		rest, version = rest[:n], " "+rest[n]
 	}
 	uri := strings.Join(rest, " ")

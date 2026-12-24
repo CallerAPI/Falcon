@@ -260,6 +260,9 @@ func TestRedactHidesEveryForwardedNumber(t *testing.T) {
 			"Diversion: <sip:REDACTED@REDACTED>, <sip:REDACTED@REDACTED>, <sip:REDACTED@REDACTED>"},
 		{"Diversion: <sip:415@203.0.113.9:5060>, <sip:415@[2001:db8::1234:5678]>, <sip:415@sbc123456.c.example:5060>",
 			"Diversion: <sip:REDACTED@203.0.113.9:5060>, <sip:REDACTED@[2001:db8::1234:5678]>, <sip:REDACTED@sbc123456.c.example:5060>"},
+		{"Diversion: <sip:a4155550999.c.example>;reason=away", "Diversion: <sip:REDACTED>;reason=away"},
+		{"P-Called-Party-ID: <sip:4155550999@c.example>;x=1", "P-Called-Party-ID: " + hidden + ";x=1"},
+		{"Target-Dialog: 4155550999-17@c.example;local-tag=a;remote-tag=b", "Target-Dialog: REDACTED"},
 		// A folded header is one header.
 		{"Diversion: " + a + ";reason=away,\r\n  " + b + "\r\n\t;reason=busy", "Diversion: " + hidden + ";reason=away, " + hidden + " ;reason=busy"},
 	} {
@@ -293,6 +296,18 @@ func TestRedactRequestURI(t *testing.T) {
 		{"4155550999", "REDACTED"},
 		{"SIP/2.04155550999 sip:4155550777@c.example", "SIP/REDACTED sip:REDACTED@c.example"},
 		{"INVITE SIP/2.0", "INVITE SIP/2.0"},
+		{"INVITE sip:a4155550999.c.example SIP/2.0", "INVITE sip:REDACTED SIP/2.0"},
+		// Escaped or quoted text in the first word goes, as in a parameter.
+		{"INVITE%34 sip:c.example SIP/2.0", "REDACTED sip:c.example SIP/2.0"},
+		{`INVITE"Jane" sip:c.example SIP/2.0`, `INVITE"REDACTED" sip:c.example SIP/2.0`},
+		// The long s is not an S.
+		{"\u017fIP/2.0 302 sip:4155550999@c.example", "\u017fIP/2.0 REDACTED"},
+		{"INVITE sip:4155550999@c.example \u017fIP/2.0", "INVITE sip:REDACTED@c.example"},
+		// White space above the request line is not a line.
+		{" \r\n\t\r\nINVITE sip:4155550999@c.example SIP/2.0", "INVITE sip:REDACTED@c.example SIP/2.0"},
+		// With no start line the first header is still a header.
+		{"Identity:a.b.c;ppt=shaken", "Identity: REDACTED"},
+		{" \r\nTo:Jane<sip:4155550999@c.example>", "To: <sip:REDACTED@c.example>"},
 		// No user, so nothing to hide.
 		{"OPTIONS *", "OPTIONS *"},
 		{"OPTIONS sip:pbx1:5060 SIP/2.0", "OPTIONS sip:pbx1:5060 SIP/2.0"},
@@ -344,9 +359,19 @@ func TestRedactHidesTheCalledNumberInACallID(t *testing.T) {
 	}
 }
 
+func TestRedactBlankSIP(t *testing.T) {
+	for in, want := range map[string]string{" ": "\r\n\r\n", " \r\n\t": "\r\n\r\n", " \r\nX: 1": "X: REDACTED\r\n\r\n"} {
+		ev := event()
+		ev.RawSIP = in
+		if got := Redact(ev, nil).RawSIP; got != want {
+			t.Errorf("in %q got %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestUnfold(t *testing.T) {
-	got := unfold([]string{"  INVITE x", "", "X: 1", "", "\t 2", "Y: 3"})
-	if want := []string{"  INVITE x", "X: 1 2", "Y: 3"}; !slices.Equal(got, want) {
+	got := unfold([]string{" ", "  INVITE x", "", "X: 1", "", "\t 2", " ", "Y: 3"})
+	if want := []string{"  INVITE x", "X: 1 2 ", "Y: 3"}; !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -368,6 +393,15 @@ func TestRedactCapsTheRawSIP(t *testing.T) {
 		}
 		if n := len(got.RawSIP); n > 64*1024 || n < 64*1024-3 || !strings.HasSuffix(got.RawSIP, "\r\n\r\n") {
 			t.Errorf("%s: %d bytes that end in %q", name, n, got.RawSIP[n-8:])
+		}
+	}
+	// The last size that fits with the end of the headers, and two that do not.
+	for _, n := range []int{65532, 65533, 65534} {
+		const first = "OPTIONS sip:c.example SIP/2.0\r\nX: "
+		ev := event()
+		ev.RawSIP = first + strings.Repeat("a", n-len(first))
+		if got := len(Redact(ev, nil).RawSIP); got != 64*1024 {
+			t.Errorf("a text of %d bytes is sent with %d bytes", n, got)
 		}
 	}
 }

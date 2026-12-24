@@ -2,7 +2,9 @@ package share
 
 import (
 	"encoding/json"
+	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,19 +14,27 @@ import (
 	"github.com/callerapi/falcon/internal/store"
 )
 
-// forwardedNumber matches a number left as a URI user or in a host in a header
-// that names a subscriber. It keeps its own header list, so it does not trust
-// redact.go.
-var forwardedNumber = regexp.MustCompile(`(?im)^[ \t]*(?:to|t|p-called-party-id|diversion|history-info|referred-by|b)[ \t]*:.*(?:sips?:\+?\d{7,}@|tel:\+?\d{7,}|REDACTED@[\w.[-]*\d{7})`)
-
-var longNumber = regexp.MustCompile(`\d{7}`)
+// subscriberHeaders name a subscriber. The list is not the one of redact.go, so
+// the check does not trust it.
+var subscriberHeaders = []string{"to", "t", "p-called-party-id", "diversion", "history-info", "referred-by", "b", "target-dialog"}
 
 // digitRun matches digits with the punctuation people put between them.
 var digitRun = regexp.MustCompile(`\d(?:[-. ()]*\d){6,}`)
 
+// shownNumber returns a number that a rewritten line still shows. An IP address
+// is not one.
+func shownNumber(line string) string {
+	for _, run := range digitRun.FindAllString(line, -1) {
+		if _, err := netip.ParseAddr(run); err != nil {
+			return run
+		}
+	}
+	return ""
+}
+
 // FuzzRedact holds the invariants that matter: whatever the SIP looks like,
-// the called number's digits never appear in the shared payload, no
-// forwarding header keeps a number in a URI, and no request line keeps one.
+// the called number's digits never appear in the shared payload, and no
+// forwarding header and no request line keeps a number.
 func FuzzRedact(f *testing.F) {
 	f.Add(invite, "+14155550123", "+13125550188")
 	f.Add("INVITE sip:4155550123@x SIP/2.0\r\nTo: 4155550123\r\nX: 14155550123;tel:+1-415-555-0123\r\n\r\n", "4155550123", "+13125550188")
@@ -52,6 +62,18 @@ func FuzzRedact(f *testing.F) {
 	f.Add("INVITE sip:4155550999@x", "", "")
 	f.Add("4155550999 4155550777", "4155550777", "")
 	f.Add("INVITE sip:a@4155550999.x SIP/2.0\r\nb: <sip:a@[4155550999]>", "", "")
+	// Punctuation in the number, a host with no user, and two more headers.
+	f.Add("INVITE sip:415.555.0999 SIP/2.0\r\nDiversion: <sip:a@415.555.0999>", "", "")
+	f.Add("INVITE sip:a4155550999.x SIP/2.0", "", "")
+	f.Add("0\r\nDiversion: <sip:a4155550999.x>, <sip:a@203.0.113.9>, <sip:a@[::ffff:203.0.113.9]>", "", "")
+	f.Add("0\r\nTarget-Dialog: 4155550999@x", "", "")
+	f.Add("0\r\nP-Called-Party-ID: <sip:4155550999@x>", "", "")
+	// White space only, alone and above the first line.
+	f.Add(" ", "", "")
+	f.Add(" \r\nX: 1", "", "")
+	f.Add(" \r\nINVITE sip:4155550999@x SIP/2.0", "", "")
+	// The long s is not an S.
+	f.Add("\u017fIP/2.0 4155550999", "", "")
 	// A response keeps its text. The digit pass takes the 2.0 with it.
 	f.Add("SIP/2.0 4155550123x4155550999", "4155550123", "")
 	// Scheme words, stray quotes and <> around a name.
@@ -90,12 +112,16 @@ func FuzzRedact(f *testing.F) {
 		if len(out.RawSIP) > 64*1024 || !utf8.ValidString(out.RawSIP) {
 			t.Fatalf("raw SIP has %d bytes or is not UTF-8: %q", len(out.RawSIP), out.RawSIP)
 		}
-		start, headers, _ := strings.Cut(out.RawSIP, "\r\n")
-		if longNumber.MatchString(start) && !strings.EqualFold(strings.Fields(raw)[0], "SIP/2.0") {
-			t.Fatalf("number in the request line leaked: %q", start)
+		// The first line with text is the start line.
+		lines := strings.Split(strings.TrimSpace(out.RawSIP), "\r\n")
+		if shownNumber(lines[0]) != "" && asciiLower(strings.Fields(raw)[0]) != "sip/2.0" {
+			t.Fatalf("number in the request line leaked: %q", lines[0])
 		}
-		if leak := forwardedNumber.FindString(headers); leak != "" {
-			t.Fatalf("forwarded number leaked: %q", leak)
+		for _, line := range lines[1:] {
+			name, value, _ := strings.Cut(line, ":")
+			if slices.Contains(subscriberHeaders, strings.ToLower(strings.TrimSpace(name))) && shownNumber(value) != "" {
+				t.Fatalf("forwarded number leaked: %q", line)
+			}
 		}
 		// The caller writes the first value and proxies add two more. The last
 		// name holds the caller's text too, but with no quote or backslash.

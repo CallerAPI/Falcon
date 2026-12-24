@@ -46,6 +46,10 @@ Security
   the forwarding headers it replaces a host that holds seven or more
   digits and is not an IP address. Before, a number there was sent as it
   was. The SIP of one event is cut at 64 KB, the most CallerAPI takes.
+- Telemetry redacts the request line when a line of white space stands above
+  it, and the first header when a message has no request line. Before, a
+  number or the PASSporT there was sent as it was. Only a raw post to
+  `/v1/screen` can hold such a message.
 
 Changed
 
