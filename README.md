@@ -325,7 +325,8 @@ outcomes, every screen sees the calling number's last hour: `caller_fanout` (30 
 `FALCON_SEQUENTIAL_N`), `caller_low_asr` (20 completed calls, at most 20%
 answered), `caller_short_calls` (10 answered, at most 12 seconds on
 average), and `caller_hits_honeypots` (calls to trap numbers, below).
-They run on your own switch.
+They run on your own switch. A hidden caller ID gets none of these five,
+because `From` does not name the caller.
 
 The webhook payload a platform can act on without parsing prose:
 

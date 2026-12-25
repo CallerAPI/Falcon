@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/callerapi/falcon/internal/alerts"
+	"github.com/callerapi/falcon/internal/fleet"
 	"github.com/callerapi/falcon/internal/score"
 	"github.com/callerapi/falcon/internal/sipmsg"
 	"github.com/callerapi/falcon/internal/store"
@@ -443,6 +444,42 @@ func TestHiddenCallerIDIsCheckedByItsAssertedNumber(t *testing.T) {
 	}
 	if _, cc := srv.direction(context.Background(), ScreenRequest{}, sipmsg.Snapshot{FromUser: foreign, PAIUser: own}); cc != nil {
 		t.Errorf("number of someone else in From, no customer named by the switch: customer %+v", cc)
+	}
+}
+
+// Hidden callers share one word in From, so they do not count as one caller.
+// The same calls from one number are a dialer and get all five codes.
+func TestHiddenCallersAreNotOneCaller(t *testing.T) {
+	srv, _ := newTestServer(t)
+	if w := do(t, srv, http.MethodPost, "/v1/rules", map[string]any{"kind": "honeypot", "subject": "number", "value": "+1415555010*"}); w.Code != http.StatusCreated {
+		t.Fatalf("honeypot rule: %d %s", w.Code, w.Body.String())
+	}
+	srv.Fleet = fleet.NewCache(time.Hour)
+	srv.Fleet.Replace(map[string]store.Activity{"anonymous": {Calls: 40, DistinctCallees: 40}})
+	const number = "+13125550188"
+	for _, from := range []string{number, "anonymous", "restricted"} {
+		seen := map[string]bool{}
+		// 52 called numbers in a row, the first ten are trap numbers. One
+		// call in five is answered, for 4 seconds.
+		for i := 0; i < 52; i++ {
+			id := fmt.Sprintf("%s-%d", from, i)
+			body := outboundInvite(from, fmt.Sprintf("+1415555%04d", 100+i), id)
+			body["headers"].(map[string]string)["P-Asserted-Identity"] = fmt.Sprintf("<sip:+1303555%04d@10.0.0.5>", 100+i)
+			for _, r := range screenJSON(t, srv, body).Reasons {
+				seen[r.Code] = true
+			}
+			if w := do(t, srv, http.MethodPost, "/v1/outcome", map[string]any{"call_id": id, "answered": i%5 == 0, "duration_s": 4}); w.Code != 200 {
+				t.Fatalf("outcome: %d %s", w.Code, w.Body.String())
+			}
+		}
+		if !seen["honeypot_target"] {
+			t.Errorf("%s: a call to a trap number has no honeypot_target", from)
+		}
+		for _, code := range []string{"caller_fanout", "sequential_dialing", "caller_low_asr", "caller_short_calls", "caller_hits_honeypots"} {
+			if seen[code] != (from == number) {
+				t.Errorf("%s: %s is %v", from, code, seen[code])
+			}
+		}
 	}
 }
 

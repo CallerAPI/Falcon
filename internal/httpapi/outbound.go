@@ -32,7 +32,8 @@ func (s *Server) behaviour(ctx context.Context, req ScreenRequest, snap sipmsg.S
 	if idx := s.ruleIndex(); idx != nil && snap.ToUser != "" {
 		en.Honeypot = idx.IsHoneypot(snap.ToUser)
 	}
-	if snap.FromUser != "" {
+	// Hidden callers share one word in From. They are not one caller.
+	if !score.IsAnonymous(snap.FromUser) {
 		a, err := s.Store.CallerActivity(ctx, snap.FromUser, time.Now().Add(-time.Hour))
 		if err != nil {
 			a = store.Activity{}

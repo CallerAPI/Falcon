@@ -177,6 +177,10 @@ Fixed
   flagged, and the default profile could challenge or reject it.
 - When the caller ID check rejects a hidden call, the reason names the
   number from `P-Asserted-Identity`. The webhook does not change.
+- A hidden caller ID no longer gets `caller_fanout` or the other four
+  signals from the last hour of the calling number. Before, all callers
+  that hide their number with the same word counted as one caller, so
+  ordinary hidden calls were flagged.
 
 - The bridge logs less from the SIP library. A line keeps only the
   transport, the local address, the network, the method, the duration,
