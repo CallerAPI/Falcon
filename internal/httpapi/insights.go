@@ -105,14 +105,15 @@ func (s *Server) insights(ctx context.Context, from, to time.Time, ov Overview) 
 		return ok && hit.Kind == lists.Deny
 	}
 
+	signers, _ := s.Store.Signers(ctx, from, to, 50)
 	s.tracebackInsights(ctx, add)
-	s.fccInsights(ctx, from, to, denied, add)
+	s.fccInsights(ctx, signers, denied, add)
 	s.riskInsights(add)
 	s.spoofInsights(ctx, from, to, add)
 	s.voiceInsights(ctx, from, to, denied, add)
 	s.fasInsights(ctx, from, to, add)
 	s.numberInsights(ctx, from, to, denied, add)
-	s.signerInsights(ctx, from, to, denied, add)
+	s.signerInsights(signers, denied, add)
 	s.sourceInsights(ctx, from, to, denied, add)
 	s.modeInsights(ov, add)
 	s.healthInsights(ov, add)
@@ -128,7 +129,8 @@ func (s *Server) insights(ctx context.Context, from, to time.Time, ov Overview) 
 }
 
 func (s *Server) spoofInsights(ctx context.Context, from, to time.Time, add adder) {
-	evs, err := s.Store.Query(ctx, store.Filter{From: from, To: to, Q: "caller_id_not_owned", Direction: "outbound", Limit: 500})
+	// Falcon rejects every such call, so the others need no text search.
+	evs, err := s.Store.Query(ctx, store.Filter{From: from, To: to, Q: "caller_id_not_owned", Direction: "outbound", Verdict: store.VerdictBlocked, Limit: 500})
 	if err != nil {
 		return
 	}
@@ -237,7 +239,9 @@ func (s *Server) fasInsights(ctx context.Context, from, to time.Time, add adder)
 }
 
 func (s *Server) numberInsights(ctx context.Context, from, to time.Time, denied func(lists.Subject, string) bool, add adder) {
-	rows, err := s.Store.Suspects(ctx, from, to, "", 25)
+	// Only flagged calls got through. A number Falcon rejects on every
+	// call, or allows on every call, needs no rule.
+	rows, err := s.Store.FlaggedCallers(ctx, from, to, 25)
 	if err != nil {
 		return
 	}
@@ -246,9 +250,7 @@ func (s *Server) numberInsights(ctx context.Context, from, to time.Time, denied 
 		if shown == 3 {
 			return
 		}
-		// Only flagged calls got through. A number Falcon rejects on every
-		// call, or allows on every call, needs no rule.
-		if row.Held == 0 || denied(lists.Number, row.Number) {
+		if denied(lists.Number, row.Number) {
 			continue
 		}
 		why := numberWhy(row)
@@ -293,13 +295,9 @@ func numberWhy(row store.Suspect) string {
 	return ""
 }
 
-func (s *Server) signerInsights(ctx context.Context, from, to time.Time, denied func(lists.Subject, string) bool, add adder) {
-	parties, err := s.Store.Parties(ctx, "signer", from, to, 50)
-	if err != nil {
-		return
-	}
+func (s *Server) signerInsights(signers []store.Party, denied func(lists.Subject, string) bool, add adder) {
 	shown := 0
-	for _, p := range parties {
+	for _, p := range signers {
 		if shown == 2 || p.Total < 20 {
 			continue
 		}
@@ -329,7 +327,7 @@ func (s *Server) signerInsights(ctx context.Context, from, to time.Time, denied 
 }
 
 func (s *Server) sourceInsights(ctx context.Context, from, to time.Time, denied func(lists.Subject, string) bool, add adder) {
-	parties, err := s.Store.Parties(ctx, "ip", from, to, 50)
+	parties, err := s.Store.RejectedSources(ctx, from, to, 50)
 	if err != nil {
 		return
 	}

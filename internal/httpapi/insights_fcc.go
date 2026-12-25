@@ -5,16 +5,16 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
-	"time"
 
 	"github.com/callerapi/falcon/internal/compliance"
 	"github.com/callerapi/falcon/internal/lists"
+	"github.com/callerapi/falcon/internal/store"
 )
 
 // fccInsights puts the FCC standing of upstreams and signers on the home
 // screen. An upstream under an order in monitor mode gets the one action
 // that settles it: turn on enforcement.
-func (s *Server) fccInsights(ctx context.Context, from, to time.Time, denied func(lists.Subject, string) bool, add adder) {
+func (s *Server) fccInsights(ctx context.Context, signers []store.Party, denied func(lists.Subject, string) bool, add adder) {
 	if s.Compliance == nil {
 		return
 	}
@@ -72,18 +72,14 @@ func (s *Server) fccInsights(ctx context.Context, from, to time.Time, denied fun
 			Link:   "#rules", LinkText: "Add RMD numbers",
 		})
 	}
-	s.fccSignerInsights(ctx, from, to, denied, add)
+	s.fccSignerInsights(signers, denied, add)
 }
 
 // fccSignerInsights names signers under an FCC order. A signer is matched
 // by the company name on its certificate, and it may not be the upstream,
 // so the action is a signer rule the operator chooses.
-func (s *Server) fccSignerInsights(ctx context.Context, from, to time.Time, denied func(lists.Subject, string) bool, add adder) {
-	parties, err := s.Store.Parties(ctx, "signer", from, to, 50)
-	if err != nil {
-		return
-	}
-	for _, p := range parties {
+func (s *Server) fccSignerInsights(signers []store.Party, denied func(lists.Subject, string) bool, add adder) {
+	for _, p := range signers {
 		if p.Name == "" || p.Label == "" || denied(lists.SPC, p.Name) {
 			continue
 		}

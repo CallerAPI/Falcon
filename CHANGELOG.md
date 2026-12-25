@@ -88,6 +88,9 @@ Changed
   took 9 seconds with 420,000 stored calls and takes longer with more.
   Falcon does not answer until it is done, and the adapters let calls
   through.
+- Upgrade note: the first start replaces two indexes with one. That took
+  0.4 seconds with 180,000 stored calls and 8 to 10 seconds with
+  1,800,000. Falcon does not answer until it is done.
 - Leave free disk space beside the database. `falcon.db-wal` grows while
   the dashboard or an export reads many calls, and is emptied a few
   seconds after.
@@ -118,6 +121,17 @@ Fixed
   exports have a database connection of their own, and so have the reads
   for a call. Before, every call waited for them, and a switch lets a call
   through unscreened after 2 seconds.
+- The Overview opens faster. With 15 minutes of calls at 200 per second it
+  took 6 to 8 seconds while calls came in, and now 0.6 in our test. It
+  counts from one index and no longer opens every call of the window. A
+  longer range with more calls takes longer.
+- The alert check that runs every minute took 3 seconds with the same calls
+  and now takes 0.6 seconds or less. The alert for a customer with many
+  rejected calls looks at every customer. Before, it looked at the 200 with
+  the most calls.
+- The Blocked and Flagged filters of Calls, `verdict=allowed` in
+  `/v1/events`, and the hourly counts read only the calls of their window.
+  Before, they went through every call of that kind in the database.
 - A flagged call no longer makes Falcon read every call of the last hour to
   count the voice samples it took.
 - An alert fires once per hour for each key, also when many calls bring it

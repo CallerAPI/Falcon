@@ -96,7 +96,10 @@ type Filter struct {
 
 // Stats is dashboard aggregation for one window.
 type Stats struct {
-	Total        int            `json:"total"`
+	Total int `json:"total"`
+	// Held is how many calls monitor mode let through that Falcon would
+	// have rejected or challenged.
+	Held         int            `json:"held"`
 	ByAction     map[string]int `json:"by_action"`
 	ByVerstat    map[string]int `json:"by_verstat"`
 	ByAttest     map[string]int `json:"by_attest"`
@@ -210,9 +213,14 @@ type Store interface {
 	Get(ctx context.Context, id int64) (Event, error)
 	EventByCallID(ctx context.Context, callID string) (Event, bool, error)
 	Stats(ctx context.Context, from, to time.Time) (Stats, error)
+	Summary(ctx context.Context, from, to time.Time) (Stats, error)
 	Histogram(ctx context.Context, from, to time.Time) ([]int, error)
 	Parties(ctx context.Context, by string, from, to time.Time, limit int) ([]Party, error)
+	Signers(ctx context.Context, from, to time.Time, limit int) ([]Party, error)
+	RejectedSources(ctx context.Context, from, to time.Time, limit int) ([]Party, error)
+	RejectedCustomers(ctx context.Context, from, to time.Time, minCalls, pct int) ([]Party, error)
 	Suspects(ctx context.Context, from, to time.Time, direction string, limit int) ([]Suspect, error)
+	FlaggedCallers(ctx context.Context, from, to time.Time, limit int) ([]Suspect, error)
 	Unexported(ctx context.Context, limit int) ([]Event, error)
 	MarkExported(ctx context.Context, ids []int64) error
 	Prune(ctx context.Context, before time.Time) (int64, error)
@@ -252,7 +260,6 @@ type Store interface {
 	ClearVoiceAudio(ctx context.Context, id int64) error
 	NoteVoiceScam(ctx context.Context, eventID int64, category string, score float64, summary string) error
 	NoteReason(ctx context.Context, eventID int64, reason score.Reason) error
-	HeldCount(ctx context.Context, from, to time.Time) (int, error)
 	LastEventAt(ctx context.Context) (time.Time, error)
 	VoiceSamplesSince(ctx context.Context, from, to time.Time, limit int) ([]VoiceSample, error)
 	RecentPHashes(ctx context.Context, since time.Time, limit int) ([]string, error)

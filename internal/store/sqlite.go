@@ -1,14 +1,17 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -169,7 +172,6 @@ CREATE TABLE IF NOT EXISTS events (
   switch TEXT,
   exported INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS events_received_at ON events(received_at DESC);
 CREATE INDEX IF NOT EXISTS events_action ON events(action, received_at DESC);
 CREATE INDEX IF NOT EXISTS events_exported ON events(exported, id);
 CREATE TABLE IF NOT EXISTS kv (
@@ -288,8 +290,16 @@ CREATE INDEX IF NOT EXISTS voice_samples_event ON voice_samples(event_id);
 	if err := s.addColumnIfMissing("rules", "origin", "TEXT NOT NULL DEFAULT 'local'"); err != nil {
 		return err
 	}
+	// events_window has every column that the Overview counts, so a read of a
+	// window does not touch the calls themselves. A report that needs the
+	// calls takes events_received_unix: it gives them in the order in which
+	// they lie in the file, and the other order takes 1.6 times as long from
+	// a disk.
 	_, err = s.db.Exec(`
+CREATE INDEX IF NOT EXISTS events_window ON events(received_unix DESC, action, verstat, risk_score, held, latency_us, source_ip, from_num, signer_spc);
 CREATE INDEX IF NOT EXISTS events_received_unix ON events(received_unix DESC);
+DROP INDEX IF EXISTS events_received_at;
+DROP INDEX IF EXISTS events_latency;
 CREATE INDEX IF NOT EXISTS events_signer ON events(signer_spc, received_unix DESC);
 CREATE INDEX IF NOT EXISTS events_provider ON events(provider, received_unix DESC);
 CREATE INDEX IF NOT EXISTS events_source_ip ON events(source_ip, received_unix DESC);
@@ -385,6 +395,16 @@ func (s *SQLite) Recent(ctx context.Context, limit int) ([]Event, error) {
 }
 
 func (s *SQLite) Query(ctx context.Context, f Filter) ([]Event, error) {
+	q, args := queryFor(f)
+	rows, err := s.reports.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEvents(rows)
+}
+
+func queryFor(f Filter) (string, []any) {
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 100
 	}
@@ -394,17 +414,18 @@ func (s *SQLite) Query(ctx context.Context, f Filter) ([]Event, error) {
 		args = append(args, f.BeforeID)
 	}
 	q := selectEvents(false)
+	stopped := f.Action != "" && f.Action != "allow" || f.Verdict == VerdictBlocked || f.Verdict == VerdictFlagged || f.Verdict == VerdictStopped
+	if stopped && !f.From.IsZero() && f.Customer+f.IP+f.SPC+f.Provider+f.Fingerprint == "" {
+		// Few calls of a window are blocked or flagged. This index finds
+		// them without a look at the others. A customer, an address, a
+		// signer, a provider and a fingerprint have an index of their own,
+		// which finds fewer.
+		q += " INDEXED BY events_window"
+	}
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
-	q += " ORDER BY id DESC LIMIT ?"
-	args = append(args, f.Limit)
-	rows, err := s.reports.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanEvents(rows)
+	return q + " ORDER BY id DESC LIMIT ?", append(args, f.Limit)
 }
 
 func whereFor(f Filter) ([]string, []any) {
@@ -418,19 +439,25 @@ func whereFor(f Filter) ([]string, []any) {
 		where = append(where, "received_unix < ?")
 		args = append(args, f.To.UTC().Unix())
 	}
+	// Without the plus, SQLite takes the index on action and reads every such
+	// call it ever stored, not only those of the window.
+	action := "action"
+	if !f.From.IsZero() {
+		action = "+action"
+	}
 	if f.Action != "" {
-		where = append(where, "action = ?")
+		where = append(where, action+" = ?")
 		args = append(args, f.Action)
 	}
 	switch f.Verdict {
 	case VerdictBlocked:
-		where = append(where, "action = 'reject'")
+		where = append(where, action+" = 'reject'")
 	case VerdictFlagged:
-		where = append(where, "action IN ('flag', 'challenge')")
+		where = append(where, action+" IN ('flag', 'challenge')")
 	case VerdictAllowed:
-		where = append(where, "action = 'allow'")
+		where = append(where, action+" = 'allow'")
 	case VerdictStopped:
-		where = append(where, "action <> 'allow'")
+		where = append(where, action+" <> 'allow'")
 	}
 	if f.Recorded {
 		where = append(where, "EXISTS (SELECT 1 FROM voice_samples vs WHERE (vs.event_id = events.id OR (vs.call_id != '' AND vs.call_id = events.call_id)) AND (COALESCE(vs.audio_path, '') != '' OR COALESCE(vs.transcript, '') != ''))")
@@ -492,36 +519,125 @@ func (s *SQLite) Get(ctx context.Context, id int64) (Event, error) {
 	return scanEvent(row)
 }
 
-func (s *SQLite) Stats(ctx context.Context, from, to time.Time) (Stats, error) {
-	st := Stats{ByAction: map[string]int{}, ByVerstat: map[string]int{}, ByAttest: map[string]int{}}
-	f, t := from.UTC().Unix(), to.UTC().Unix()
-	row := s.reports.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(AVG(risk_score), 0) FROM events WHERE received_unix >= ? AND received_unix < ?`, f, t)
-	if err := row.Scan(&st.Total, &st.AvgScore); err != nil {
+// Summary counts the calls of a window by action and by verification, with
+// the series. The rest of Stats stays empty.
+func (s *SQLite) Summary(ctx context.Context, from, to time.Time) (Stats, error) {
+	sec := int64(StepFor(from, to).Seconds())
+	st := Stats{ByAction: map[string]int{}, ByVerstat: map[string]int{}, Timeseries: []Bucket{}, StepSeconds: int(sec)}
+	rows, err := s.reports.QueryContext(ctx, summaryQuery, from.UTC().Unix(), to.UTC().Unix())
+	if err != nil {
 		return st, err
 	}
-	for _, g := range []struct {
-		col  string
-		into map[string]int
-	}{{"action", st.ByAction}, {"verstat", st.ByVerstat}, {"attest", st.ByAttest}} {
-		rows, err := s.reports.QueryContext(ctx, fmt.Sprintf(`SELECT COALESCE(%s, ''), COUNT(*) FROM events WHERE received_unix >= ? AND received_unix < ? GROUP BY 1`, g.col), f, t)
-		if err != nil {
+	defer rows.Close()
+	got := map[int64]Bucket{}
+	for rows.Next() {
+		var at int64
+		var action, verstat string
+		var n, held int
+		var sum float64
+		if err := rows.Scan(&at, &action, &verstat, &n, &sum, &held); err != nil {
 			return st, err
 		}
-		for rows.Next() {
-			var k string
-			var n int
-			if err := rows.Scan(&k, &n); err != nil {
-				rows.Close()
-				return st, err
-			}
-			if k == "" {
-				k = "none"
-			}
-			g.into[k] = n
+		st.Total += n
+		st.Held += held
+		st.AvgScore += sum
+		st.ByAction[cmp.Or(action, "none")] += n
+		st.ByVerstat[cmp.Or(verstat, "none")] += n
+		b := got[at/sec]
+		b.Count += n
+		b.Avg += sum
+		switch action {
+		case "allow":
+			b.Allow += n
+		case "flag":
+			b.Flag += n
+		case "challenge":
+			b.Challenge += n
+		case "reject":
+			b.Reject += n
 		}
-		rows.Close()
+		got[at/sec] = b
 	}
-	var err error
+	if err := rows.Err(); err != nil {
+		return st, err
+	}
+	// The averages were sums until here.
+	st.AvgScore /= float64(max(st.Total, 1))
+	// Dense series: every bucket in the window, zeros where nothing came in.
+	for i := from.UTC().Unix() / sec; i*sec < to.UTC().Unix() && len(st.Timeseries) < 2000; i++ {
+		b := got[i]
+		b.TS = time.Unix(i*sec, 0).UTC()
+		b.Avg /= float64(max(b.Count, 1))
+		st.Timeseries = append(st.Timeseries, b)
+	}
+	return st, nil
+}
+
+// The Overview asks for these every 30 seconds and the alert check every
+// minute. They read a window from the index events_window alone.
+const (
+	// The groups are in the order of the index, so SQLite does not sort.
+	// That is three times as fast as one group for each bucket.
+	summaryQuery = `SELECT received_unix, action, COALESCE(verstat, ''), COUNT(*), SUM(risk_score), SUM(held)
+FROM events WHERE received_unix >= ? AND received_unix < ? GROUP BY received_unix, action, verstat`
+
+	latencyQuery = `SELECT latency_us, COUNT(*) FROM events
+WHERE received_unix >= ? AND received_unix < ? AND latency_us > 0 GROUP BY latency_us ORDER BY latency_us`
+
+	// The name is the newest one in the window. A certificate can have none.
+	signersQuery = `SELECT signer_spc,
+  COALESCE((SELECT signer_name FROM events n WHERE n.signer_spc = events.signer_spc AND n.received_unix >= ?1 AND n.received_unix < ?2
+    AND n.signer_name != '' ORDER BY n.received_unix DESC LIMIT 1), ''),
+  COUNT(*), SUM(action = 'reject'), SUM(COALESCE(verstat, '') = 'TN-Validation-Failed'), 0
+FROM events WHERE received_unix >= ?1 AND received_unix < ?2 AND signer_spc != ''
+GROUP BY signer_spc ORDER BY 3 DESC, 1 LIMIT ?3`
+
+	rejectedSourcesQuery = `SELECT source_ip, '',
+  (SELECT COUNT(*) FROM events a WHERE a.source_ip = r.source_ip AND a.received_unix >= ?1 AND a.received_unix < ?2), n, 0, 0
+FROM (SELECT source_ip, COUNT(*) AS n FROM events WHERE received_unix >= ?1 AND received_unix < ?2
+  AND +action = 'reject' AND source_ip != '' GROUP BY source_ip) r
+ORDER BY 3 DESC, 1 LIMIT ?3`
+
+	// The customer is not in the index, so this one opens the rejected
+	// calls, and all calls of the customers that have some.
+	rejectedCustomersQuery = `WITH r AS MATERIALIZED (SELECT customer, COUNT(*) AS n FROM events INDEXED BY events_window
+  WHERE received_unix >= ?1 AND received_unix < ?2 AND +action = 'reject' AND direction = 'outbound' AND customer != '' GROUP BY customer),
+t AS MATERIALIZED (SELECT customer, n, (SELECT COUNT(*) FROM events a
+  WHERE a.customer = r.customer AND a.received_unix >= ?1 AND a.received_unix < ?2 AND a.direction = 'outbound') AS total FROM r)
+SELECT customer, '', total, n, 0, (SELECT COUNT(DISTINCT from_num) FROM events a
+  WHERE a.customer = t.customer AND a.received_unix >= ?1 AND a.received_unix < ?2 AND a.direction = 'outbound')
+FROM t WHERE total >= ?3 AND n * 100 / total >= ?4 ORDER BY total DESC, 1`
+
+	// Many numbers can have the same count of flagged calls. The numbers they
+	// reached decide between the first 1,000, because that count takes one
+	// more read for each.
+	flaggedCallersQuery = `SELECT from_num, n,
+  (SELECT COUNT(DISTINCT to_num) FROM events c WHERE c.from_num = f.from_num AND c.received_unix >= ?1 AND c.received_unix < ?2)
+FROM (SELECT from_num, COUNT(*) AS n, MAX(risk_score) AS risk FROM events WHERE received_unix >= ?1 AND received_unix < ?2
+  AND +action IN ('flag', 'challenge') AND from_num != '' GROUP BY from_num ORDER BY n DESC, risk DESC, from_num LIMIT 1000) f
+ORDER BY n DESC, risk DESC, 3 DESC, from_num LIMIT ?3`
+)
+
+func (s *SQLite) Stats(ctx context.Context, from, to time.Time) (Stats, error) {
+	st, err := s.Summary(ctx, from, to)
+	if err != nil {
+		return st, err
+	}
+	st.ByAttest = map[string]int{}
+	rows, err := s.reports.QueryContext(ctx, `SELECT COALESCE(attest, ''), COUNT(*) FROM events WHERE received_unix >= ? AND received_unix < ? GROUP BY 1`, from.UTC().Unix(), to.UTC().Unix())
+	if err != nil {
+		return st, err
+	}
+	for rows.Next() {
+		var k string
+		var n int
+		if err := rows.Scan(&k, &n); err != nil {
+			rows.Close()
+			return st, err
+		}
+		st.ByAttest[cmp.Or(k, "none")] = n
+	}
+	rows.Close()
 	if st.TopIPs, err = s.top(ctx, "source_ip", from, to, 8); err != nil {
 		return st, err
 	}
@@ -537,62 +653,13 @@ func (s *SQLite) Stats(ctx context.Context, from, to time.Time) (Stats, error) {
 	if st.TopReasons, err = s.topReasons(ctx, from, to, 10); err != nil {
 		return st, err
 	}
-	step := StepFor(from, to)
-	st.StepSeconds = int(step.Seconds())
-	st.Timeseries, err = s.timeseries(ctx, from, to, step)
 	// Empty lists serialise as [] so clients never branch on null.
 	for _, p := range []*[]NameCount{&st.TopIPs, &st.TopUAs, &st.TopProviders, &st.TopSigners, &st.TopReasons} {
 		if *p == nil {
 			*p = []NameCount{}
 		}
 	}
-	if st.Timeseries == nil {
-		st.Timeseries = []Bucket{}
-	}
-	return st, err
-}
-
-func (s *SQLite) timeseries(ctx context.Context, from, to time.Time, step time.Duration) ([]Bucket, error) {
-	sec := int64(step.Seconds())
-	rows, err := s.reports.QueryContext(ctx, `
-SELECT (received_unix / ?) * ? AS b,
-  COUNT(*),
-  SUM(CASE WHEN action = 'allow' THEN 1 ELSE 0 END),
-  SUM(CASE WHEN action = 'flag' THEN 1 ELSE 0 END),
-  SUM(CASE WHEN action = 'challenge' THEN 1 ELSE 0 END),
-  SUM(CASE WHEN action = 'reject' THEN 1 ELSE 0 END),
-  AVG(risk_score)
-FROM events WHERE received_unix >= ? AND received_unix < ?
-GROUP BY b ORDER BY b`, sec, sec, from.UTC().Unix(), to.UTC().Unix())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	got := map[int64]Bucket{}
-	for rows.Next() {
-		var b int64
-		var bk Bucket
-		if err := rows.Scan(&b, &bk.Count, &bk.Allow, &bk.Flag, &bk.Challenge, &bk.Reject, &bk.Avg); err != nil {
-			return nil, err
-		}
-		bk.TS = time.Unix(b, 0).UTC()
-		got[b] = bk
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// Dense series: every bucket in the window, zeros where nothing came in.
-	var out []Bucket
-	start := (from.UTC().Unix() / sec) * sec
-	end := to.UTC().Unix()
-	for b := start; b < end && len(out) < 2000; b += sec {
-		if bk, ok := got[b]; ok {
-			out = append(out, bk)
-		} else {
-			out = append(out, Bucket{TS: time.Unix(b, 0).UTC()})
-		}
-	}
-	return out, nil
+	return st, nil
 }
 
 func (s *SQLite) top(ctx context.Context, col string, from, to time.Time, limit int) ([]NameCount, error) {
@@ -743,21 +810,78 @@ GROUP BY 1 ORDER BY 3 DESC LIMIT ?`, col, label, col, only)
 	return out, rows.Err()
 }
 
+// Signers counts the calls of the busiest signers. Parties knows more and
+// reads every call for it.
+func (s *SQLite) Signers(ctx context.Context, from, to time.Time, limit int) ([]Party, error) {
+	return s.partyCounts(ctx, signersQuery, from, to, limit)
+}
+
+// RejectedSources counts the calls of the addresses that sent a call Falcon
+// rejected, the busiest first.
+func (s *SQLite) RejectedSources(ctx context.Context, from, to time.Time, limit int) ([]Party, error) {
+	return s.partyCounts(ctx, rejectedSourcesQuery, from, to, limit)
+}
+
+// RejectedCustomers lists the customers with at least minCalls outbound
+// calls of which Falcon rejected at least pct percent. It starts from the
+// rejected calls, and Parties counts every call of every customer.
+func (s *SQLite) RejectedCustomers(ctx context.Context, from, to time.Time, minCalls, pct int) ([]Party, error) {
+	return s.partyCounts(ctx, rejectedCustomersQuery, from, to, minCalls, pct)
+}
+
+func (s *SQLite) partyCounts(ctx context.Context, q string, from, to time.Time, more ...any) ([]Party, error) {
+	rows, err := s.reports.QueryContext(ctx, q, append([]any{from.UTC().Unix(), to.UTC().Unix()}, more...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Party
+	for rows.Next() {
+		var p Party
+		if err := rows.Scan(&p.Name, &p.Label, &p.Total, &p.Reject, &p.Failed, &p.Distinct); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// FlaggedCallers ranks calling numbers by the calls that Falcon flagged and
+// let through. It is Suspects for the Overview: it sets Number, Held,
+// Destinations, and the Reasons of the newest 50 flagged calls, because a
+// dialer can have thousands.
+func (s *SQLite) FlaggedCallers(ctx context.Context, from, to time.Time, limit int) ([]Suspect, error) {
+	rows, err := s.reports.QueryContext(ctx, flaggedCallersQuery, from.UTC().Unix(), to.UTC().Unix(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Suspect
+	for rows.Next() {
+		var row Suspect
+		if err := rows.Scan(&row.Number, &row.Held, &row.Destinations); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, s.attachReasons(ctx, from, to, " AND +action IN ('flag', 'challenge') ORDER BY received_unix DESC LIMIT 50", out)
+}
+
 // Suspects ranks calling numbers by rejects, flags, score, and how many
 // numbers they reached. A quiet allow stays off the list.
 func (s *SQLite) Suspects(ctx context.Context, from, to time.Time, direction string, limit int) ([]Suspect, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 25
 	}
-	where := "received_unix >= ? AND received_unix < ? AND from_num != ''"
-	args := []any{from.UTC().Unix(), to.UTC().Unix()}
+	sent := ""
 	switch strings.ToLower(strings.TrimSpace(direction)) {
 	case "outbound":
-		where += " AND direction = ?"
-		args = append(args, "outbound")
+		sent = " AND direction = 'outbound'"
 	case "inbound":
-		where += " AND (direction = ? OR direction = '' OR direction IS NULL)"
-		args = append(args, "inbound")
+		sent = " AND (direction = 'inbound' OR direction = '' OR direction IS NULL)"
 	}
 	q := `
 SELECT from_num, COUNT(*),
@@ -769,15 +893,14 @@ SELECT from_num, COUNT(*),
   SUM(CASE WHEN direction != 'outbound' THEN 1 ELSE 0 END),
   MAX(received_unix)
 FROM events
-WHERE ` + where + `
+WHERE received_unix >= ? AND received_unix < ? AND from_num != ''` + sent + `
 GROUP BY from_num
 HAVING SUM(CASE WHEN action IN ('flag', 'challenge', 'reject') THEN 1 ELSE 0 END) > 0
   OR MAX(risk_score) >= 40
   OR COUNT(DISTINCT to_num) >= 8
 ORDER BY SUM(CASE WHEN action = 'flag' OR action = 'challenge' THEN 1 ELSE 0 END) DESC, MAX(risk_score) DESC, COUNT(DISTINCT to_num) DESC
 LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.reports.QueryContext(ctx, q, args...)
+	rows, err := s.reports.QueryContext(ctx, q, from.UTC().Unix(), to.UTC().Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -796,7 +919,7 @@ LIMIT ?`
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.attachReasons(ctx, from, to, direction, out); err != nil {
+	if err := s.attachReasons(ctx, from, to, sent, out); err != nil {
 		return nil, err
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -822,82 +945,47 @@ func reasonWeight(row Suspect) int {
 	return n
 }
 
-func (s *SQLite) attachReasons(ctx context.Context, from, to time.Time, direction string, rows []Suspect) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	where := "received_unix >= ? AND received_unix < ? AND from_num IN ("
-	args := []any{from.UTC().Unix(), to.UTC().Unix()}
-	for i, row := range rows {
-		if i > 0 {
-			where += ","
-		}
-		where += "?"
-		args = append(args, row.Number)
-	}
-	where += ")"
-	switch strings.ToLower(strings.TrimSpace(direction)) {
-	case "outbound":
-		where += " AND direction = ?"
-		args = append(args, "outbound")
-	case "inbound":
-		where += " AND (direction = ? OR direction = '' OR direction IS NULL)"
-		args = append(args, "inbound")
-	}
-	qrows, err := s.reports.QueryContext(ctx, `SELECT from_num, COALESCE(reasons, '') FROM events WHERE `+where, args...)
-	if err != nil {
-		return err
-	}
-	defer qrows.Close()
-	type acc struct {
-		weight int
-		calls  int
-	}
-	byNumber := map[string]map[string]*acc{}
-	for qrows.Next() {
-		var number, raw string
-		if err := qrows.Scan(&number, &raw); err != nil {
+// attachReasons sums the reasons over the calls of each number. more is the
+// end of the query: which calls, and how many.
+func (s *SQLite) attachReasons(ctx context.Context, from, to time.Time, more string, rows []Suspect) error {
+	for i := range rows {
+		hits, err := s.reasonsOf(ctx, rows[i].Number, from, to, more)
+		if err != nil {
 			return err
 		}
-		bucket := byNumber[number]
-		if bucket == nil {
-			bucket = map[string]*acc{}
-			byNumber[number] = bucket
+		rows[i].Reasons = hits
+	}
+	return nil
+}
+
+func (s *SQLite) reasonsOf(ctx context.Context, number string, from, to time.Time, more string) ([]ReasonHit, error) {
+	rows, err := s.reports.QueryContext(ctx, `SELECT COALESCE(reasons, '') FROM events WHERE from_num = ? AND received_unix >= ? AND received_unix < ?`+more,
+		number, from.UTC().Unix(), to.UTC().Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byCode := map[string]ReasonHit{}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
 		}
 		for _, reason := range ParseReasons(raw) {
 			if reason.Code == "" || reason.Weight <= 0 {
 				continue
 			}
-			hit := bucket[reason.Code]
-			if hit == nil {
-				hit = &acc{}
-				bucket[reason.Code] = hit
-			}
-			hit.weight += reason.Weight
-			hit.calls++
+			hit := byCode[reason.Code]
+			byCode[reason.Code] = ReasonHit{Code: reason.Code, Weight: hit.Weight + reason.Weight, Calls: hit.Calls + 1}
 		}
 	}
-	if err := qrows.Err(); err != nil {
-		return err
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	for i := range rows {
-		bucket := byNumber[rows[i].Number]
-		hits := make([]ReasonHit, 0, len(bucket))
-		for code, hit := range bucket {
-			hits = append(hits, ReasonHit{Code: code, Weight: hit.weight, Calls: hit.calls})
-		}
-		sort.Slice(hits, func(a, b int) bool {
-			if hits[a].Weight != hits[b].Weight {
-				return hits[a].Weight > hits[b].Weight
-			}
-			return hits[a].Calls > hits[b].Calls
-		})
-		if len(hits) > 5 {
-			hits = hits[:5]
-		}
-		rows[i].Reasons = hits
-	}
-	return nil
+	hits := slices.SortedFunc(maps.Values(byCode), func(a, b ReasonHit) int {
+		return cmp.Or(b.Weight-a.Weight, b.Calls-a.Calls, strings.Compare(a.Code, b.Code))
+	})
+	return append([]ReasonHit{}, hits[:min(len(hits), 5)]...), nil
 }
 
 func (s *SQLite) Unexported(ctx context.Context, limit int) ([]Event, error) {

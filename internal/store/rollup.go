@@ -35,8 +35,9 @@ type RollupStore interface {
 
 // cleanWhere selects the clean inbound calls in a window. Outbound calls
 // carry the operator's own subscribers as the calling number, so they never
-// leave the host.
-const cleanWhere = `received_unix >= ? AND received_unix < ? AND action = 'allow' AND COALESCE(honeypot, 0) = 0
+// leave the host. The plus keeps SQLite off the index on action, which holds
+// every allowed call it ever stored.
+const cleanWhere = `received_unix >= ? AND received_unix < ? AND +action = 'allow' AND COALESCE(honeypot, 0) = 0
   AND COALESCE(verstat, '') != 'TN-Validation-Failed' AND COALESCE(direction, '') != 'outbound'
   AND NOT (COALESCE(sampled, 0) = 1 AND EXISTS (SELECT 1 FROM voice_samples v WHERE v.event_id = events.id AND COALESCE(v.category, '') NOT IN ('', 'none')))`
 

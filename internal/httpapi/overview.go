@@ -90,7 +90,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) overview(ctx context.Context, rng string, from, to time.Time) (Overview, error) {
-	st, err := s.Store.Stats(ctx, from, to)
+	st, err := s.Store.Summary(ctx, from, to)
 	if err != nil {
 		return Overview{}, err
 	}
@@ -101,9 +101,7 @@ func (s *Server) overview(ctx context.Context, rng string, from, to time.Time) (
 		Blocked:  st.ByAction["reject"],
 		Flagged:  st.ByAction["flag"] + st.ByAction["challenge"],
 		Allowed:  st.ByAction["allow"],
-	}
-	if n, err := s.Store.HeldCount(ctx, from, to); err == nil {
-		ov.Totals.Held = n
+		Held:     st.Held,
 	}
 	if mt, err := s.Store.MediaTotals(ctx, from, to); err == nil {
 		ov.Totals.Bridged, ov.Totals.FAS, ov.Totals.FASSeconds = mt.Bridged, mt.FAS, mt.FASSeconds

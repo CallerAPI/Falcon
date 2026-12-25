@@ -417,14 +417,6 @@ func (s *SQLite) NoteReason(ctx context.Context, eventID int64, reason score.Rea
 	return err
 }
 
-// HeldCount is how many calls monitor mode let through that Falcon would
-// have rejected or challenged.
-func (s *SQLite) HeldCount(ctx context.Context, from, to time.Time) (int, error) {
-	var n int
-	err := s.reports.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE received_unix >= ? AND received_unix < ? AND held = 1`, from.Unix(), to.Unix()).Scan(&n)
-	return n, err
-}
-
 // LastEventAt is when the newest event was received. Zero when empty.
 func (s *SQLite) LastEventAt(ctx context.Context) (time.Time, error) {
 	var at sql.NullInt64

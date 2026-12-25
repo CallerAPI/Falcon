@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,62 @@ func TestOverviewHasNumbersLatencyAndActions(t *testing.T) {
 		if in.Key == "number:+13125550188" {
 			t.Fatal("a blocked number is still an insight")
 		}
+	}
+}
+
+func TestOverviewNamesSpoofersSignersAndSources(t *testing.T) {
+	srv, db := newTestServer(t)
+	now := time.Now().UTC()
+	for i := range 20 {
+		for _, ev := range []store.Event{
+			{From: fmt.Sprint("+1212555", 1000+i%2), Customer: "acme", Direction: "outbound", Action: score.ActionReject, Reasons: []score.Reason{{Code: "caller_id_not_owned", Weight: 100}}},
+			{From: "+18005550123", Customer: "good", Direction: "outbound", Action: score.ActionReject, Reasons: []score.Reason{{Code: "spam_feed_hit", Weight: 100}}},
+			{SourceIP: "203.0.113.9", Action: score.ActionReject},
+			{SourceIP: "203.0.113.10", Action: score.ActionAllow},
+			{SignerSPC: "901A", SignerName: "Bad Telecom", Verstat: "TN-Validation-Failed", Action: score.ActionAllow},
+			{SignerSPC: "902B", SignerName: "Good Telecom", Verstat: "TN-Validation-Passed", Action: score.ActionAllow},
+		} {
+			ev.ReceivedAt = now
+			if _, err := db.Insert(context.Background(), ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var ov Overview
+	_ = json.Unmarshal(do(t, srv, http.MethodGet, "/v1/overview?range=1h", nil).Body.Bytes(), &ov)
+	got := map[string]string{}
+	for _, in := range ov.Insights {
+		got[in.Key] = in.Title + ": " + in.Detail
+	}
+	for key, want := range map[string]string{
+		"spoof:acme":      "It sent 2 caller IDs it does not own.",
+		"signer:901A":     "Signer 901A (Bad Telecom) sends bad calls: 100% of its 20 calls failed",
+		"ip:203.0.113.9":  "Falcon rejected 20 of its 20 calls.",
+		"spoof:good":      "",
+		"signer:902B":     "",
+		"ip:203.0.113.10": "",
+	} {
+		if (want == "") != (got[key] == "") || !strings.Contains(got[key], want) {
+			t.Errorf("%s: %q, want %q", key, got[key], want)
+		}
+	}
+}
+
+// Monitor mode lets the spoofed call through and stores what Falcon would
+// have done, so the Overview still names the customer.
+func TestOverviewNamesSpoofersInMonitorMode(t *testing.T) {
+	srv, _ := newTestServer(t)
+	do(t, srv, http.MethodPut, "/v1/settings", map[string]string{"mode": "monitor"})
+	do(t, srv, http.MethodPut, "/v1/customers", map[string]any{"id": "acme", "name": "Acme", "dids": []string{"+13125550100"}})
+	if res := screenJSON(t, srv, outboundInvite("+18005551234", "+14155550100", "spoof-1")); res.Action != score.ActionAllow {
+		t.Fatalf("monitor mode answered %s", res.Action)
+	}
+	var ov Overview
+	for deadline := time.Now().Add(5 * time.Second); ov.Totals.Screened == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		_ = json.Unmarshal(do(t, srv, http.MethodGet, "/v1/overview?range=1h", nil).Body.Bytes(), &ov)
+	}
+	if ov.Totals.Blocked != 1 || ov.Totals.Held != 1 || !slices.ContainsFunc(ov.Insights, func(in Insight) bool { return in.Key == "spoof:acme" }) {
+		t.Errorf("totals %+v, insights %+v", ov.Totals, ov.Insights)
 	}
 }
 

@@ -163,8 +163,7 @@ CREATE TABLE IF NOT EXISTS live_calls (
   b_invite TEXT NOT NULL,
   b_ok TEXT NOT NULL,
   saved_unix INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS events_latency ON events(received_unix, latency_us);`)
+);`)
 	return err
 }
 
@@ -410,27 +409,31 @@ func (s *SQLite) DeleteRoute(ctx context.Context, id int64) error {
 // latency column existed carry 0 and are skipped.
 func (s *SQLite) Latency(ctx context.Context, from, to time.Time) (LatencyStats, error) {
 	var st LatencyStats
-	f, t := from.UTC().Unix(), to.UTC().Unix()
-	var avg float64
-	if err := s.reports.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(AVG(latency_us), 0) FROM events
-WHERE received_unix >= ? AND received_unix < ? AND latency_us > 0`, f, t).Scan(&st.Count, &avg); err != nil {
+	rows, err := s.reports.QueryContext(ctx, latencyQuery, from.UTC().Unix(), to.UTC().Unix())
+	if err != nil {
 		return st, err
 	}
-	st.AvgMS = avg / 1000
-	if st.Count == 0 {
-		return st, nil
+	defer rows.Close()
+	type calls struct{ us, upTo int } // upTo counts the calls up to this time
+	var all []calls
+	sum := 0
+	for rows.Next() {
+		var us, n int
+		if err := rows.Scan(&us, &n); err != nil {
+			return st, err
+		}
+		st.Count += n
+		sum += us * n
+		all = append(all, calls{us, st.Count})
 	}
-	at := func(q float64) (float64, error) {
-		off := int(float64(st.Count-1) * q)
-		var us int64
-		err := s.reports.QueryRowContext(ctx, `SELECT latency_us FROM events
-WHERE received_unix >= ? AND received_unix < ? AND latency_us > 0 ORDER BY latency_us LIMIT 1 OFFSET ?`, f, t, off).Scan(&us)
-		return float64(us) / 1000, err
-	}
-	var err error
-	if st.P50MS, err = at(0.50); err != nil {
+	if err := rows.Err(); err != nil || st.Count == 0 {
 		return st, err
 	}
-	st.P95MS, err = at(0.95)
-	return st, err
+	at := func(q float64) float64 {
+		nth := int(float64(st.Count-1) * q)
+		return float64(all[sort.Search(len(all), func(i int) bool { return all[i].upTo > nth })].us) / 1000
+	}
+	st.AvgMS = float64(sum) / float64(st.Count) / 1000
+	st.P50MS, st.P95MS = at(0.50), at(0.95)
+	return st, nil
 }

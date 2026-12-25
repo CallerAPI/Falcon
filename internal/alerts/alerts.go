@@ -110,7 +110,7 @@ func (w *Watcher) Evaluate(ctx context.Context) []Fired {
 	to := now.Add(time.Second)
 	var out []Fired
 
-	st, err := w.Store.Stats(ctx, from, to)
+	st, err := w.Store.Summary(ctx, from, to)
 	if err == nil {
 		total := 0
 		for _, n := range st.ByAction {
@@ -142,7 +142,7 @@ func (w *Watcher) Evaluate(ctx context.Context) []Fired {
 	}
 
 	if th.SignerRejectPct > 0 && th.MinCalls > 0 {
-		parties, err := w.Store.Parties(ctx, "signer", from, to, 200)
+		parties, err := w.Store.Signers(ctx, from, to, 200)
 		if err == nil {
 			for _, p := range parties {
 				if p.Name == "" || p.Total < th.MinCalls {
@@ -165,22 +165,17 @@ func (w *Watcher) Evaluate(ctx context.Context) []Fired {
 	}
 
 	if th.CustomerRejectPct > 0 && th.MinCalls > 0 {
-		parties, err := w.Store.Parties(ctx, "customer", from, to, 200)
+		customers, err := w.Store.RejectedCustomers(ctx, from, to, th.MinCalls, th.CustomerRejectPct)
 		if err == nil {
-			for _, p := range parties {
-				if p.Name == "" || p.Total < th.MinCalls {
-					continue
-				}
+			for _, p := range customers {
 				pct := p.Reject * 100 / p.Total
-				if pct >= th.CustomerRejectPct {
-					out = append(out, Fired{
-						Key: "customer_reject:" + p.Name, Severity: "critical",
-						Title:  fmt.Sprintf("Customer %s rejected at %d%%", p.Name, pct),
-						Detail: fmt.Sprintf("%d of %d calls from customer %s were rejected in the last %s. Threshold %d%%. Review the account.", p.Reject, p.Total, p.Name, window, th.CustomerRejectPct),
-						Data: map[string]any{"kind": "customer_reject_rate", "customer_id": p.Name, "calls": p.Total, "rejects": p.Reject, "reject_pct": pct,
-							"distinct_callees": p.Distinct, "window": window.String(), "suggested_action": "suspend_outbound_and_review"},
-					})
-				}
+				out = append(out, Fired{
+					Key: "customer_reject:" + p.Name, Severity: "critical",
+					Title:  fmt.Sprintf("Customer %s rejected at %d%%", p.Name, pct),
+					Detail: fmt.Sprintf("%d of %d calls from customer %s were rejected in the last %s. Threshold %d%%. Review the account.", p.Reject, p.Total, p.Name, window, th.CustomerRejectPct),
+					Data: map[string]any{"kind": "customer_reject_rate", "customer_id": p.Name, "calls": p.Total, "rejects": p.Reject, "reject_pct": pct,
+						"distinct_callees": p.Distinct, "window": window.String(), "suggested_action": "suspend_outbound_and_review"},
+				})
 			}
 		}
 	}

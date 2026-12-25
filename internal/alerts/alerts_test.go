@@ -194,6 +194,42 @@ func TestNoSecondAlertWhenTheStoreFailsAfterARestart(t *testing.T) {
 	fire(restarted, "store silent, next hour", 2)
 }
 
+// The alert is about calls that a customer sends. Spam to its numbers is not
+// its fault, and one rejected call in a hundred is not a case.
+func TestCustomerRejectAlert(t *testing.T) {
+	db, err := store.OpenSQLite(t.TempDir() + "/c.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	add := func(customer, direction string, action score.Action, n int) {
+		for i := range n {
+			if _, err := db.Insert(context.Background(), store.Event{ReceivedAt: time.Now().UTC(), Action: action, Customer: customer, Direction: direction, From: "+1" + itoa(i%7)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add("bad", "outbound", score.ActionReject, 40)
+	add("bad", "outbound", score.ActionAllow, 60)
+	add("bad", "inbound", score.ActionAllow, 90)
+	add("called", "inbound", score.ActionReject, 100)
+	add("called", "outbound", score.ActionAllow, 50)
+	add("good", "outbound", score.ActionReject, 1)
+	add("good", "outbound", score.ActionAllow, 99)
+	add("small", "outbound", score.ActionReject, 49)
+	th := Defaults()
+	th.RejectPct = 0
+	w := &Watcher{Sources: Sources{Store: db, Thresholds: func(context.Context) Thresholds { return th }}}
+	fired := w.Evaluate(context.Background())
+	if len(fired) != 1 || fired[0].Key != "customer_reject:bad" {
+		t.Fatalf("fired %+v", fired)
+	}
+	d := fired[0].Data
+	if d["calls"] != 100 || d["rejects"] != 40 || d["reject_pct"] != 40 || d["distinct_callees"] != 7 {
+		t.Errorf("data %+v", d)
+	}
+}
+
 func TestAlertsRespectMinCalls(t *testing.T) {
 	db, _ := store.OpenSQLite(t.TempDir() + "/b.db")
 	defer db.Close()
