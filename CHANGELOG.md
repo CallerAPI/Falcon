@@ -50,6 +50,9 @@ Security
   it, and the first header when a message has no request line. Before, a
   number or the PASSporT there was sent as it was. Only a raw post to
   `/v1/screen` can hold such a message.
+- Telemetry redacts the called number when bytes that are not UTF-8 stand
+  between its digits. Before, such a number in a Call-ID, a User-Agent, a
+  reason or another SIP header was sent as it was.
 
 Changed
 

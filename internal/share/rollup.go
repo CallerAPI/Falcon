@@ -50,11 +50,12 @@ type Rollup struct {
 	LastSeen  string `json:"last_seen,omitempty"`
 }
 
-var longDigits = regexp.MustCompile(`\d{7,}`)
+var longDigits = regexp.MustCompile(`\d(?:\x{FFFD}*\d){6,}`)
 
-// SafeLabel drops a label that holds a run of seven or more digits. A
-// signer name or a User-Agent has no reason to carry a phone number. A longer
-// label is cut to what CallerAPI stores.
+// SafeLabel drops a label that holds a run of seven or more digits, also with
+// bytes that are not UTF-8 between them. A signer name or a User-Agent has no
+// reason to carry a phone number. A longer label is cut to what CallerAPI
+// stores.
 func SafeLabel(s string) string {
 	if longDigits.MatchString(s) {
 		return ""

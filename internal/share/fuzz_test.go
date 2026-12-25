@@ -18,8 +18,9 @@ import (
 // the check does not trust it.
 var subscriberHeaders = []string{"to", "t", "p-called-party-id", "diversion", "history-info", "referred-by", "b", "target-dialog"}
 
-// digitRun matches digits with the punctuation people put between them.
-var digitRun = regexp.MustCompile(`\d(?:[-. ()]*\d){6,}`)
+// digitRun matches digits with the punctuation people put between them, and with
+// bytes that are not UTF-8, which a regexp reads as U+FFFD.
+var digitRun = regexp.MustCompile(`\d(?:[-. ()\x{FFFD}]*\d){6,}`)
 
 // shownNumber returns a number that a rewritten line still shows. An IP address
 // is not one.
@@ -57,6 +58,8 @@ func FuzzRedact(f *testing.F) {
 	f.Add("415-555-0123-1700000000@x", "4155550123", "")
 	// A broken byte inside the number, in a text that is long enough to be cut.
 	f.Add("4155\xff550123"+strings.Repeat("a", 2000), "4155550123", "")
+	// The same in short texts, in every field: 0xFF, 0xA0 and half a letter.
+	f.Add("4155\xa0550123\r\nX: 4155\xc3550123", "4155\xff550123", "14155\xff550123")
 	// Request lines that are not valid SIP, and a number in a host.
 	f.Add("INVITE sip:4155550999@x 4155550777 SIP/2.0", "", "")
 	f.Add("INVITE sip:4155550999@x", "", "")

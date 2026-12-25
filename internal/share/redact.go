@@ -151,8 +151,9 @@ var (
 )
 
 // numberRun matches digits with the punctuation people put between them,
-// so 415-555-0123 and (415) 555 0123 are caught along with 4155550123.
-var numberRun = regexp.MustCompile(`\+?\d[\d\-. ()]{5,}\d`)
+// so 415-555-0123 and (415) 555 0123 are caught along with 4155550123. A
+// regexp reads each byte that is not UTF-8 as U+FFFD, so it ends no run.
+var numberRun = regexp.MustCompile(`\+?\d[\d\-. ()\x{FFFD}]{5,}\d`)
 
 // Redact converts a stored event into the shareable form. key is the
 // per-install HMAC secret. An empty key leaves ToHMAC empty.
@@ -221,8 +222,8 @@ func Redact(ev store.Event, key []byte) Event {
 }
 
 // clip cuts s to n bytes and drops a letter that the cut splits. A byte that is
-// not UTF-8 becomes U+FFFD first, as in JSON. Without it, the digits on both
-// sides would join to a number that the redaction did not see.
+// not UTF-8 becomes U+FFFD first, as in JSON. Without it, the letters on both
+// sides would join to a name that the redaction did not see.
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s

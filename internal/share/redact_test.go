@@ -449,15 +449,49 @@ func TestLongTextIsCutAfterTheRedaction(t *testing.T) {
 	if got := SafeLabel(fill(250) + called); got != "" {
 		t.Errorf("a label with a number on the cut left %q", got[250:])
 	}
-	// A byte that is not UTF-8 stays as a mark between the digits.
-	broken := called[:4] + "\xff" + called[4:] + fill(2000)
-	out = Redact(store.Event{To: "+1" + called, CallID: broken, UserAgent: broken, Reasons: []score.Reason{{Detail: broken}}}, []byte("k"))
-	for _, got := range []string{out.CallID, out.UserAgent, out.Reasons[0].Detail, SafeLabel(broken)} {
-		if !strings.HasPrefix(got, called[:4]+"\uFFFD"+called[4:]+"a") {
-			t.Errorf("a number with a broken byte became %q", got[:20])
-		}
-	}
 	if got := clip(strings.Repeat("\xff", 300), 255); got != "\uFFFD" {
 		t.Errorf("300 broken bytes became %q", got)
+	}
+}
+
+// A byte that is not UTF-8 does not hide the called number from the redaction,
+// in a short text or in one that is cut. A JSON post brings it as U+FFFD.
+func TestRedactHidesANumberWithABrokenByte(t *testing.T) {
+	called := "415555" + "0123"
+	for _, bad := range []string{"\xff", "\xa0", "\xc3", "\xe2\x82", "\uFFFD", "-\xff."} {
+		for _, n := range []int{0, 250, 2000} {
+			for at := 1; at < len(called); at++ {
+				tail := strings.Repeat("a", n)
+				text, want := called[:at]+bad+called[at:]+tail, Redacted+tail
+				out := Redact(store.Event{To: "+1" + called, From: text, CallID: text, UserAgent: text, Switch: text,
+					Reasons: []score.Reason{{Detail: text}}, RawSIP: text + " sip:c.example SIP/2.0\r\nX: " + text}, nil)
+				for _, f := range []struct{ name, got, want string }{
+					{"From", out.From, want},
+					{"Call-ID", out.CallID, clip(want, maxText)},
+					{"User-Agent", out.UserAgent, clip(want, maxText)},
+					{"switch", out.Switch, want},
+					{"reason", out.Reasons[0].Detail, clip(want, maxDetail)},
+					{"raw SIP", out.RawSIP, want + " sip:c.example SIP/2.0\r\nX: " + want + "\r\n\r\n"},
+				} {
+					if f.got != f.want {
+						t.Errorf("%s with %q at %d and %d letters: %.60q", f.name, bad, at, n, f.got)
+					}
+				}
+				if got := SafeLabel(called[:at] + strings.Trim(bad, "-.") + called[at:] + tail); got != "" {
+					t.Errorf("label with %q at %d and %d letters: %.60q", bad, at, n, got)
+				}
+			}
+		}
+	}
+	// Another number stays. A label goes with seven digits and stays with six.
+	other := "415655" + "\xff" + "0123"
+	if got := Redact(store.Event{To: "+1" + called, CallID: other}, nil).CallID; got != other {
+		t.Errorf("another number became %q", got)
+	}
+	if got := SafeLabel("SBC 123\xff4567"); got != "" {
+		t.Errorf("a label with seven digits became %q", got)
+	}
+	if got := SafeLabel("SBC\xff 123\xff456"); got != "SBC\xff 123\xff456" {
+		t.Errorf("a label with six digits became %q", got)
 	}
 }
