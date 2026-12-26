@@ -329,7 +329,7 @@ func (c *call) run() {
 		case <-wait.Done():
 		}
 	}()
-	err = b.WaitAnswer(wait, sipgo.AnswerOptions{OnResponse: c.onResponse})
+	err = c.waitAnswer(wait)
 	s.clearPending(key)
 	select {
 	case <-callerGone:
@@ -387,8 +387,64 @@ func (c *call) run() {
 	c.connect()
 }
 
+// waitAnswer waits for the final answer of the far end. When wait ends
+// first, it sends a CANCEL and reads on, because a 200 can cross the
+// CANCEL. sipgo can send the CANCEL too, but it then drops that 200 unless
+// the CANCEL itself gets a 200. FreeSWITCH answers it with 481.
+func (c *call) waitAnswer(wait context.Context) error {
+	answer, end := context.WithCancelCause(context.Background())
+	defer end(nil)
+	ringing := make(chan struct{})
+	rings := sync.OnceFunc(func() { close(ringing) })
+	stop := context.AfterFunc(wait, func() {
+		// RFC 3261 9.1: no CANCEL before the first provisional response, and
+		// no final answer 64*T1 after it means that none will come.
+		select {
+		case <-ringing:
+		case <-answer.Done():
+			return
+		}
+		time.AfterFunc(64*sip.T1, func() { end(sipgo.WaitAnswerForceCancelErr) })
+		_, _ = c.s.cli.Do(context.Background(), cancelOf(c.b.InviteRequest))
+	})
+	defer stop()
+	seen := 0
+	opts := sipgo.AnswerOptions{OnResponse: func(res *sip.Response) error {
+		seen++
+		if res.IsProvisional() {
+			rings()
+		}
+		if wait.Err() != nil {
+			return nil // Falcon gave the call up. The caller must not hear it ring.
+		}
+		return c.onResponse(res)
+	}}
+	err := c.b.WaitAnswer(answer, opts)
+	// sipgo's WaitAnswer returns after 11 responses and leaves the INVITE
+	// open. After the CANCEL the final answer is still to come, so read on.
+	for err != nil && seen > 10 && wait.Err() != nil && answer.Err() == nil && c.b.InviteResponse.IsProvisional() {
+		seen = 0
+		err = c.b.WaitAnswer(answer, opts)
+	}
+	if wait.Err() != nil {
+		return wait.Err()
+	}
+	return err
+}
+
+// cancelOf builds the CANCEL for an INVITE that Falcon sent.
+func cancelOf(invite *sip.Request) *sip.Request {
+	req := sip.NewRequest(sip.CANCEL, invite.Recipient)
+	for _, name := range []string{"Via", "From", "To", "Call-ID", "CSeq"} {
+		sip.CopyHeaders(name, invite, req)
+	}
+	req.CSeq().MethodName = sip.CANCEL
+	req.SetTransport(invite.Transport())
+	return req
+}
+
 // dropAnswer hangs up a far end that answered a call Falcon gave up. Its
-// 200 can cross Falcon's CANCEL. WaitAnswer then keeps the 200 and returns
+// 200 can cross Falcon's CANCEL. waitAnswer then keeps the 200 and returns
 // an error.
 func (c *call) dropAnswer() {
 	if res := c.b.InviteResponse; res == nil || !res.IsSuccess() {

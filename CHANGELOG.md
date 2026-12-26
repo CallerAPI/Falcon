@@ -223,8 +223,9 @@ Fixed
   running, but the caller stayed up for 32 seconds with nobody on the
   line. Upgrade if you run `FALCON_SIP_MODE=bridge`.
 - A stop of Falcon or a cancel of the caller while a far end answers no
-  longer leaves that far end up. One case is open: a far end that answers
-  Falcon's CANCEL with `481` stays up until it ends the call by itself.
+  longer leaves that far end up. That now also holds for a far end that
+  answers Falcon's CANCEL with `481`, such as FreeSWITCH. It stayed up for
+  32 seconds.
 
 - Restart cleanup waits for the SIP socket. In 0.9.43 it sent its BYEs
   before sipgo served the socket, so sipgo tried to bind port 5060 again

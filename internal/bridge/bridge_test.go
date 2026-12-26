@@ -842,9 +842,10 @@ func TestFarEndThatAnswersAStoppedCallIsHungUp(t *testing.T) {
 	}
 }
 
-// crossingFarEnd is a far end that rings, and whose 200 crosses Falcon's
-// CANCEL. It returns the requests that arrive.
-func (h *harness) crossingFarEnd() <-chan *sip.Request {
+// rawFarEnd is a far end that answers the INVITE with the code it gets from
+// first, such as 180. onCancel answers the INVITE and the CANCEL when
+// Falcon's CANCEL arrives. rawFarEnd returns the requests that arrive.
+func (h *harness) rawFarEnd(first <-chan int, onCancel func(invite, cancel func(code int))) <-chan *sip.Request {
 	h.t.Helper()
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -873,72 +874,166 @@ func (h *harness) crossingFarEnd() <-chan *sip.Request {
 				continue // A busy machine can make Falcon repeat a request.
 			}
 			seen[req.Method] = true
-			answer := func(req *sip.Request, code int, body []byte) {
+			got <- req
+			answer := func(req *sip.Request, code int) {
+				var body []byte
+				if req.Method == sip.INVITE && code == 200 {
+					body = sdpFor(30002)
+				}
 				_, _ = conn.WriteToUDP([]byte(sip.NewResponseFromRequest(req, code, "Answer", body).String()), from)
 			}
 			switch req.Method {
 			case sip.INVITE:
 				invite = req
 				invite.To().Params.Add("tag", "far")
-				answer(invite, 180, nil)
+				go func() { answer(req, <-first) }()
 			case sip.CANCEL:
-				answer(invite, 200, sdpFor(30002))
-				answer(req, 200, nil)
+				onCancel(func(code int) { answer(invite, code) }, func(code int) { answer(req, code) })
 			case sip.BYE:
-				answer(req, 200, nil)
+				answer(req, 200)
 			}
-			got <- req
 		}
 	}()
 	return got
 }
 
 // A far end can answer while Falcon's CANCEL is on its way. It gets an ACK
-// and a BYE, whoever gave the call up.
+// and a BYE, whoever gave the call up and whatever it says to the CANCEL.
 func TestFarEndWhoseAnswerCrossesTheCancelIsHungUp(t *testing.T) {
 	for name, giveUp := range map[string]func(h *harness, c *call, hangUp func()){
 		"caller cancels": func(_ *harness, _ *call, hangUp func()) { hangUp() },
 		"Falcon stops":   func(h *harness, _ *call, _ func()) { h.cancel() },
 		"loop":           func(_ *harness, c *call, _ func()) { c.abortLoop() },
 	} {
-		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, options{action: score.ActionAllow})
-			atFarEnd := h.crossingFarEnd()
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			rings := make(chan struct{}, 1)
-			go func() {
-				dlgA, err := h.sw.invite(ctx, h.bridgeAddr(), 30000)
-				if err == nil {
-					_ = dlgA.WaitAnswer(ctx, sipgo.AnswerOptions{OnResponse: func(res *sip.Response) error {
-						if res.StatusCode == 180 {
-							rings <- struct{}{}
-						}
-						return nil
-					}})
+		for says, onCancel := range map[string]func(invite, cancel func(code int)){
+			"200":                   func(invite, cancel func(code int)) { invite(200); cancel(200) },
+			"481":                   func(invite, cancel func(code int)) { invite(200); cancel(481) },
+			"481 before its answer": func(invite, cancel func(code int)) { cancel(481); time.Sleep(50 * time.Millisecond); invite(200) },
+			// sipgo's WaitAnswer returns after 11 responses.
+			"200 after ten more 180": func(invite, cancel func(code int)) {
+				for range 10 {
+					invite(180)
+					time.Sleep(2 * time.Millisecond)
 				}
-			}()
-			var c *call
-			for _, want := range []sip.RequestMethod{sip.INVITE, sip.CANCEL, sip.ACK, sip.BYE} {
-				select {
-				case req := <-atFarEnd:
-					if req.Method != want {
-						t.Fatalf("the far end got %s, want %s", req.Method, want)
+				invite(200)
+				cancel(200)
+			},
+		} {
+			t.Run(name+", "+says, func(t *testing.T) {
+				h := newHarness(t, options{action: score.ActionAllow})
+				first := make(chan int, 1)
+				first <- 180
+				atFarEnd := h.rawFarEnd(first, onCancel)
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				rings := make(chan struct{}, 1)
+				go func() {
+					dlgA, err := h.sw.invite(ctx, h.bridgeAddr(), 30000)
+					if err == nil {
+						_ = dlgA.WaitAnswer(ctx, sipgo.AnswerOptions{OnResponse: func(res *sip.Response) error {
+							if res.StatusCode == 180 {
+								rings <- struct{}{}
+							}
+							return nil
+						}})
 					}
-					if want == sip.INVITE {
-						<-rings
-						c = h.br.lookup(callIDOf(req))
-						giveUp(h, c, cancel)
-					}
-				case <-time.After(3 * time.Second):
-					t.Fatalf("the far end got no %s", want)
+				}()
+				invite := wantRequest(t, atFarEnd, sip.INVITE)
+				<-rings
+				c := h.br.lookup(callIDOf(invite))
+				giveUp(h, c, cancel)
+				wantRequest(t, atFarEnd, sip.CANCEL)
+				wantRequest(t, atFarEnd, sip.ACK)
+				wantRequest(t, atFarEnd, sip.BYE)
+				waitFor(t, "row closed", 3*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
+				if rows, err := h.db.LiveCalls(context.Background()); err != nil || len(rows) != 0 {
+					t.Errorf("%d calls still saved as live, %v", len(rows), err)
 				}
-			}
-			waitFor(t, "row closed", 3*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
-			if rows, err := h.db.LiveCalls(context.Background()); err != nil || len(rows) != 0 {
-				t.Errorf("%d calls still saved as live, %v", len(rows), err)
-			}
-		})
+			})
+		}
+	}
+}
+
+// A caller can cancel before the far end rings. No CANCEL can go out until
+// it rings. A far end that then answers 487 gets the ACK for that, no BYE.
+func TestCancelWaitsUntilTheFarEndRings(t *testing.T) {
+	for _, code := range []int{200, 481} {
+		h := newHarness(t, options{action: score.ActionAllow})
+		first := make(chan int)
+		atFarEnd := h.rawFarEnd(first, func(invite, cancel func(code int)) { cancel(code); invite(487) })
+		ctx, cancel := context.WithCancel(context.Background())
+		result := make(chan *sipgo.DialogClientSession, 1)
+		go func() {
+			dlgA, _, _ := h.sw.call(ctx, h.bridgeAddr(), 30000)
+			result <- dlgA
+		}()
+		invite := wantRequest(t, atFarEnd, sip.INVITE)
+		cancel()
+		var dlgA *sipgo.DialogClientSession
+		select {
+		case dlgA = <-result:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the caller waits for the far end")
+		}
+		wantNoRequest(t, atFarEnd)
+		first <- 180
+		wantRequest(t, atFarEnd, sip.CANCEL)
+		if ack := wantRequest(t, atFarEnd, sip.ACK); branchOf(ack) != branchOf(invite) {
+			t.Fatal("a far end that never answered got an ACK for an answer")
+		}
+		var row store.MediaCall
+		waitFor(t, "row closed", 3*time.Second, func() bool { row = h.mediaRow(callIDOf(dlgA.InviteRequest)); return row.EndMS > 0 })
+		if row.EndedBy != endCaller || row.Status != 487 || row.RingMS != 0 || row.AnswerMS != 0 {
+			t.Fatalf("the caller left before the far end rang: row %+v", row)
+		}
+		wantNoRequest(t, atFarEnd)
+	}
+}
+
+// A far end can answer without ringing after the caller left. It is too late
+// for a CANCEL then. It gets the ACK and the BYE at once.
+func TestFarEndThatAnswersALeftCallWithoutRingingIsHungUp(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow})
+	first := make(chan int)
+	atFarEnd := h.rawFarEnd(first, func(_, _ func(code int)) {})
+	ctx, cancel := context.WithCancel(context.Background())
+	left := make(chan struct{})
+	go func() { _, _, _ = h.sw.call(ctx, h.bridgeAddr(), 30000); close(left) }()
+	wantRequest(t, atFarEnd, sip.INVITE)
+	cancel()
+	<-left
+	first <- 200
+	wantRequest(t, atFarEnd, sip.ACK)
+	wantRequest(t, atFarEnd, sip.BYE)
+	wantNoRequest(t, atFarEnd)
+}
+
+func branchOf(req *sip.Request) string {
+	branch, _ := req.Via().Params.Get("branch")
+	return branch
+}
+
+// wantRequest returns the next request that arrives at a far end.
+func wantRequest(t *testing.T, arrived <-chan *sip.Request, method sip.RequestMethod) *sip.Request {
+	t.Helper()
+	select {
+	case req := <-arrived:
+		if req.Method != method {
+			t.Fatalf("the far end got %s, want %s", req.Method, method)
+		}
+		return req
+	case <-time.After(3 * time.Second):
+		t.Fatalf("the far end got no %s", method)
+	}
+	return nil
+}
+
+func wantNoRequest(t *testing.T, arrived <-chan *sip.Request) {
+	t.Helper()
+	select {
+	case req := <-arrived:
+		t.Fatalf("the far end got %s, want nothing", req.Method)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 
