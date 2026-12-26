@@ -144,11 +144,15 @@ func (s *Server) spoofInsights(ctx context.Context, from, to time.Time, add adde
 		}
 		byCustomer[ev.Customer][ev.From] = true
 	}
+	count := map[string]int{}
 	for customer, numbers := range byCustomer {
+		count[customer] = len(numbers)
+	}
+	for _, customer := range sortedByCount(count) {
 		add(Insight{
 			Key: "spoof:" + customer, Severity: sevCritical,
 			Title:  fmt.Sprintf("Customer %s is spoofing caller IDs", customer),
-			Detail: fmt.Sprintf("It sent %s it does not own. Falcon rejected them. Review the account before it gets a traceback.", plural(len(numbers), "caller ID")),
+			Detail: fmt.Sprintf("It sent %s it does not own. Falcon rejected them. Review the account before it gets a traceback.", plural(count[customer], "caller ID")),
 			Link:   "#calls?q=" + url.QueryEscape(customer), LinkText: "See the calls",
 		})
 	}

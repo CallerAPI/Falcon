@@ -143,6 +143,9 @@ type Party struct {
 	Passed   int     `json:"verstat_passed"`
 	Failed   int     `json:"verstat_failed"`
 	Distinct int     `json:"distinct_from"`
+	// Destinations is how many different numbers a customer called. Only
+	// RejectedCustomers sets it.
+	Destinations int `json:"-"`
 	// NetworkScore and NetworkInstalls come from the CallerAPI feed when
 	// the grouping is by signer or fingerprint. Zero means no row.
 	NetworkScore    int       `json:"network_score,omitempty"`

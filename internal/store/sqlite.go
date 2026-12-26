@@ -599,12 +599,14 @@ FROM (SELECT source_ip, COUNT(*) AS n FROM events WHERE received_unix >= ?1 AND 
 ORDER BY 3 DESC, 1 LIMIT ?3`
 
 	// The customer is not in the index, so this one opens the rejected
-	// calls, and all calls of the customers that have some.
+	// calls, and then all calls of the customers that have enough of them.
+	// With fewer than ?4 percent of ?3 calls none can reach the limit.
 	rejectedCustomersQuery = `WITH r AS MATERIALIZED (SELECT customer, COUNT(*) AS n FROM events INDEXED BY events_window
-  WHERE received_unix >= ?1 AND received_unix < ?2 AND +action = 'reject' AND direction = 'outbound' AND customer != '' GROUP BY customer),
+  WHERE received_unix >= ?1 AND received_unix < ?2 AND +action = 'reject' AND direction = 'outbound' AND customer != '' GROUP BY customer
+  HAVING n * 100 >= ?3 * ?4),
 t AS MATERIALIZED (SELECT customer, n, (SELECT COUNT(*) FROM events a
   WHERE a.customer = r.customer AND a.received_unix >= ?1 AND a.received_unix < ?2 AND a.direction = 'outbound') AS total FROM r)
-SELECT customer, '', total, n, 0, (SELECT COUNT(DISTINCT from_num) FROM events a
+SELECT customer, '', total, n, 0, (SELECT COUNT(DISTINCT to_num) FROM events a
   WHERE a.customer = t.customer AND a.received_unix >= ?1 AND a.received_unix < ?2 AND a.direction = 'outbound')
 FROM t WHERE total >= ?3 AND n * 100 / total >= ?4 ORDER BY total DESC, 1`
 
@@ -838,7 +840,7 @@ func (s *SQLite) partyCounts(ctx context.Context, q string, from, to time.Time, 
 	var out []Party
 	for rows.Next() {
 		var p Party
-		if err := rows.Scan(&p.Name, &p.Label, &p.Total, &p.Reject, &p.Failed, &p.Distinct); err != nil {
+		if err := rows.Scan(&p.Name, &p.Label, &p.Total, &p.Reject, &p.Failed, &p.Destinations); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

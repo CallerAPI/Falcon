@@ -125,6 +125,28 @@ func TestOverviewNamesSpoofersSignersAndSources(t *testing.T) {
 	}
 }
 
+// The page shows eight lines. The customers with the most numbers stay on it.
+func TestOverviewRanksSpoofers(t *testing.T) {
+	srv, db := newTestServer(t)
+	for i, customer := range strings.Split("a b c d e f g h i j", " ") {
+		for n := range 1 + i/2 {
+			if _, err := db.Insert(context.Background(), store.Event{ReceivedAt: time.Now().UTC(), From: fmt.Sprint("+1****55010", n), Customer: customer, Direction: "outbound",
+				Action: score.ActionReject, Reasons: []score.Reason{{Code: "caller_id_not_owned", Weight: 100}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var ov Overview
+	_ = json.Unmarshal(do(t, srv, http.MethodGet, "/v1/overview?range=1h", nil).Body.Bytes(), &ov)
+	got := ""
+	for _, in := range ov.Insights {
+		got += strings.TrimPrefix(in.Key, "spoof:")
+	}
+	if got != "ijghefcd" {
+		t.Errorf("order %s, want ijghefcd", got)
+	}
+}
+
 // Monitor mode lets the spoofed call through and stores what Falcon would
 // have done, so the Overview still names the customer.
 func TestOverviewNamesSpoofersInMonitorMode(t *testing.T) {

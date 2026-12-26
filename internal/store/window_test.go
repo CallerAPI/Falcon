@@ -243,11 +243,17 @@ func TestOverviewReadsMatchTheCalls(t *testing.T) {
 		t.Fatal(customers, err)
 	}
 	slices.SortFunc(customers, func(a, b Party) int { return cmp.Or(b.Total-a.Total, strings.Compare(a.Name, b.Name)) })
+	for i, p := range customers {
+		if err := s.db.QueryRow(`SELECT COUNT(DISTINCT to_num) FROM events WHERE customer = ? AND direction = 'outbound' AND received_unix >= ? AND received_unix < ?`,
+			p.Name, from.Unix(), to.Unix()).Scan(&customers[i].Destinations); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for pct := range 40 {
 		var want []Party
 		for _, p := range customers {
 			if p.Reject > 0 && p.Total >= 45 && p.Reject*100/p.Total >= pct {
-				want = append(want, Party{Name: p.Name, Total: p.Total, Reject: p.Reject, Distinct: p.Distinct})
+				want = append(want, Party{Name: p.Name, Total: p.Total, Reject: p.Reject, Destinations: p.Destinations})
 			}
 		}
 		if got, err := s.RejectedCustomers(ctx, from, to, 45, pct); err != nil || !reflect.DeepEqual(got, want) {

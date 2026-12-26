@@ -129,9 +129,19 @@ Fixed
   counts from one index and no longer opens every call of the window. A
   longer range with more calls takes longer.
 - The alert check that runs every minute took 3 seconds with the same calls
-  and now takes 0.6 seconds or less. The alert for a customer with many
-  rejected calls looks at every customer. Before, it looked at the 200 with
-  the most calls.
+  and now takes about 0.3 in our test. It reads all calls of a customer only
+  when that customer has enough rejected calls to reach the limit. That is
+  15 with the default settings. With large customers of that kind the check
+  took 0.7 to 2 seconds. It takes longer when the calls must come from the
+  disk. The alert for a customer with many rejected calls looks at every
+  customer. Before, it looked at the 200 with the most calls.
+- In the `customer_reject_rate` webhook, `distinct_callees` is the count of
+  different called numbers. Before, it held the count of different calling
+  numbers. Check any limit that your platform sets on this field.
+- The Overview lists the customers that spoof caller IDs in a fixed order,
+  the one with the most numbers first. Before, the order was random. The
+  page shows eight lines, so with more of them a customer could be gone
+  after a refresh and back after the next.
 - The Blocked and Flagged filters of Calls, `verdict=allowed` in
   `/v1/events`, and the hourly counts read only the calls of their window.
   Before, they went through every call of that kind in the database.

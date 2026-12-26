@@ -204,7 +204,7 @@ func TestCustomerRejectAlert(t *testing.T) {
 	defer db.Close()
 	add := func(customer, direction string, action score.Action, n int) {
 		for i := range n {
-			if _, err := db.Insert(context.Background(), store.Event{ReceivedAt: time.Now().UTC(), Action: action, Customer: customer, Direction: direction, From: "+1" + itoa(i%7)}); err != nil {
+			if _, err := db.Insert(context.Background(), store.Event{ReceivedAt: time.Now().UTC(), Action: action, Customer: customer, Direction: direction, From: "+1" + itoa(i%7), To: direction + itoa(i%11)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -217,15 +217,17 @@ func TestCustomerRejectAlert(t *testing.T) {
 	add("good", "outbound", score.ActionReject, 1)
 	add("good", "outbound", score.ActionAllow, 99)
 	add("small", "outbound", score.ActionReject, 49)
+	add("edge", "outbound", score.ActionReject, 15) // exactly 30 percent of 50
+	add("edge", "outbound", score.ActionAllow, 35)
 	th := Defaults()
 	th.RejectPct = 0
 	w := &Watcher{Sources: Sources{Store: db, Thresholds: func(context.Context) Thresholds { return th }}}
 	fired := w.Evaluate(context.Background())
-	if len(fired) != 1 || fired[0].Key != "customer_reject:bad" {
+	if len(fired) != 2 || fired[0].Key != "customer_reject:bad" || fired[1].Key != "customer_reject:edge" {
 		t.Fatalf("fired %+v", fired)
 	}
 	d := fired[0].Data
-	if d["calls"] != 100 || d["rejects"] != 40 || d["reject_pct"] != 40 || d["distinct_callees"] != 7 {
+	if d["calls"] != 100 || d["rejects"] != 40 || d["reject_pct"] != 40 || d["distinct_callees"] != 11 {
 		t.Errorf("data %+v", d)
 	}
 }
