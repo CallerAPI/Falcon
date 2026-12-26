@@ -260,6 +260,16 @@ Fixed
 
 Added
 
+- Telnyx Call Control adapter (`adapters/telnyx/falcon.js`), a Node module
+  with no dependencies for the webhook handler. Verifies the Ed25519
+  signature, screens `call.initiated`, rejects hard blocks before answer
+  in `enforce` (`FALCON_TELNYX_MODE`, `monitor` by default), hangs up
+  outbound caller ids a customer does not own, reports the outcome at
+  hangup, and handles repeated and out of order webhooks. Tested with a
+  Node harness against a live Falcon and a stand-in Telnyx API. The
+  adapters README also covers Telnyx SIP connections into your own switch:
+  enable SHAKEN/STIR, set the ANI format to `+E.164`, run the carrier
+  profile.
 - Every-call mode for the bridge. `FALCON_BRIDGE_CARRY=all`, or Settings,
   Call bridge, Carry: Every call, carries every call that is not a hard
   block, like a PBX. Falcon hears and records each one. A hard block in
