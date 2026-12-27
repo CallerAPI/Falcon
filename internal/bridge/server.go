@@ -220,6 +220,7 @@ func New(cfg Config, screen Screener, ctl Controls, sink Sink, calls CallLog) (*
 		return nil, err
 	}
 	s.ua, s.srv, s.cli = ua, srv, cli
+	ua.TransportLayer().OnMessage(s.onAnswer)
 	s.dua = &sipgo.DialogUA{Client: cli, ContactHDR: sip.ContactHeader{Address: sip.Uri{Scheme: "sip", User: "falcon", Host: host, Port: port}}}
 	srv.OnInvite(s.onInvite)
 	srv.OnAck(s.onAck)
@@ -297,7 +298,9 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 	}
 	s.mu.Unlock()
-	// All at once: a caller that never sent its ACK takes 5 seconds.
+	// All at once: a caller that never sent its ACK takes 5 seconds. s.wg does
+	// not cover this wait: a far end that hangs up at the same time can tear
+	// the call down while the BYE from here is still open.
 	var ends sync.WaitGroup
 	for _, c := range calls {
 		ends.Go(func() { c.hangup(endShutdown) })
@@ -468,8 +471,8 @@ func (s *Server) lookup(callID string) *call {
 	return s.byID[callID]
 }
 
-func callIDOf(req *sip.Request) string {
-	if h := req.CallID(); h != nil {
+func callIDOf(m sip.Message) string {
+	if h := m.CallID(); h != nil {
 		return string(*h)
 	}
 	return ""
@@ -488,6 +491,19 @@ func (s *Server) onBye(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	c.bye(req, tx)
+}
+
+// onAnswer sees each 200 to an INVITE. When a proxy rings two phones and both
+// answer, sipgo takes the second 200 for a copy of the first one. The second
+// phone would get no ACK and no BYE, and stay up for 32 seconds.
+func (s *Server) onAnswer(m sip.Message) {
+	ok, isRes := m.(*sip.Response)
+	if !isRes || !ok.IsSuccess() || ok.CSeq() == nil || ok.CSeq().MethodName != sip.INVITE {
+		return
+	}
+	if c := s.lookup(callIDOf(ok)); c != nil {
+		go c.hangupLoser(ok) // This is the read loop of sipgo.
+	}
 }
 
 // onInDialog answers UPDATE, INFO, and NOTIFY inside a bridged call. A

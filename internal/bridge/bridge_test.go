@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -240,6 +241,7 @@ type fakeSwitch struct {
 	proto string // udp or tcp
 	onB   func(in *inbound)
 	onBye func(bye *sip.Request) // runs before the switch answers a BYE
+	onAck func(ack *sip.Request)
 	legBs chan *inbound
 	byes  chan *sip.Request
 	mu    sync.Mutex
@@ -300,6 +302,9 @@ func newFakeSwitch(t *testing.T, proto string) *fakeSwitch {
 		}
 	})
 	srv.OnAck(func(req *sip.Request, tx sip.ServerTransaction) {
+		if sw.onAck != nil {
+			sw.onAck(req)
+		}
 		sw.mu.Lock()
 		dlg := sw.dlgB[callIDOf(req)]
 		sw.mu.Unlock()
@@ -885,6 +890,146 @@ func TestByeWithItsTagsWrittenAnotherWay(t *testing.T) {
 	}
 }
 
+// A proxy can ring two phones, and both can answer. Falcon takes the first
+// one. The second one must not stay up, and the first one must.
+func TestSecondPhoneThatAnswersIsHungUp(t *testing.T) {
+	for _, network := range []string{"udp", "tcp"} {
+		t.Run(network, func(t *testing.T) { secondPhoneIsHungUp(t, network) })
+	}
+}
+
+func secondPhoneIsHungUp(t *testing.T, network string) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true, network: network})
+	atSecond := make(chan sip.RequestMethod, 8)
+	note := func(req *sip.Request) {
+		if _, tag := tagsOf(req); tag == "second" {
+			atSecond <- req.Method
+		}
+	}
+	h.sw.onAck, h.sw.onBye = note, note
+	h.sw.onB = func(in *inbound) {
+		_ = in.dlg.RespondSDP(sdpFor(30002))     // Returns once Falcon has sent its ACK.
+		_ = in.tx.Respond(in.dlg.InviteResponse) // The first phone repeats its answer, as after a lost ACK.
+		ok := sip.NewResponseFromRequest(in.req, 200, "OK", sdpFor(30004))
+		ok.To().Params.Add("tag", "second")
+		ok.AppendHeader(&h.sw.dua.ContactHDR)
+		_ = in.tx.Respond(ok)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if network == "tcp" {
+		// Another switch connects last. The ACK and the BYE are not for it.
+		h.sw.connect(ctx, h.bridgeAddr())
+		other := newFakeSwitch(t, "tcp")
+		t.Cleanup(other.close)
+		other.connect(ctx, h.bridgeAddr())
+	}
+	dlgA, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dlgA.Ack(ctx)
+	got := map[sip.RequestMethod]int{}
+	for range 2 {
+		select {
+		case method := <-atSecond:
+			got[method]++
+		case <-time.After(3 * time.Second):
+			t.Fatalf("the second phone got %v, want an ACK and a BYE", got)
+		}
+	}
+	if got[sip.ACK] != 1 || got[sip.BYE] != 1 {
+		t.Fatalf("the second phone got %v, want an ACK and a BYE", got)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := len(h.sw.byes); n != 1 || h.br.Active() != 1 {
+		t.Fatalf("%d BYEs and %d calls up, want the first phone to stay up", n, h.br.Active())
+	}
+}
+
+// A BYE can come before Falcon's ACK is out. The far end that sent it gets the
+// ACK and no BYE. Any other far end is still up, and must get one.
+func TestByeBeforeFalconsAck(t *testing.T) {
+	for name, tc := range map[string]struct {
+		other, refused bool
+		wantBye        bool
+	}{
+		"of the far end":        {},
+		"of another phone":      {other: true, wantBye: true},
+		"refused, not answered": {refused: true, wantBye: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+			answer, acked := make(chan struct{}), make(chan struct{})
+			h.sw.onB = func(in *inbound) {
+				<-answer
+				_ = in.dlg.RespondSDP(sdpFor(30002))
+				close(acked)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			go func() { _, _, _ = h.sw.call(ctx, h.bridgeAddr(), 30000) }()
+			c := h.ringing()
+			code := make(chan int, 1)
+			c.b.OnState(func(s sip.DialogState) {
+				if s != sip.DialogStateEstablished {
+					return
+				}
+				// Falcon has the answer, and waits here before its ACK.
+				from, falcon := c.b.InviteResponse.To().Params, c.b.InviteRequest.From().Params
+				if tc.other {
+					from = sip.HeaderParams{{K: "tag", V: "other"}}
+				}
+				if !tc.refused {
+					code <- h.strayBye(ctx, from, falcon, c.bID, 1<<30)
+					<-c.done
+					return
+				}
+				bye, id := sip.NewRequest(sip.BYE, c.b.InviteRequest.Recipient), sip.CallIDHeader(c.bID)
+				bye.AppendHeader(&id)
+				bye.AppendHeader(&sip.FromHeader{Params: from.Clone()})
+				bye.AppendHeader(&sip.ToHeader{Params: falcon.Clone()})
+				last := 0
+				c.bye(bye, respondTx{respond: func(code int) error { last = code; return sip.ErrTransactionTransport }})
+				code <- last
+			})
+			close(answer)
+			want := 200
+			if tc.refused {
+				want = 481
+			}
+			if got := <-code; got != want {
+				t.Fatalf("the BYE got %d, want %d", got, want)
+			}
+			select {
+			case <-acked:
+			case <-time.After(3 * time.Second):
+				t.Fatal("the far end got no ACK")
+			}
+			if tc.refused { // The call is up.
+				waitFor(t, "the caller's answer", 3*time.Second, func() bool {
+					c.mu.Lock()
+					defer c.mu.Unlock()
+					return c.connected
+				})
+				h.cancel()
+			}
+			got, wait := false, 300*time.Millisecond
+			if tc.wantBye {
+				wait = 3 * time.Second
+			}
+			select {
+			case bye := <-h.sw.byes:
+				got = callIDOf(bye) == c.bID
+			case <-time.After(wait):
+			}
+			if got != tc.wantBye {
+				t.Fatalf("the far end got a BYE: %v, want %v", got, tc.wantBye)
+			}
+		})
+	}
+}
+
 // A far end may hang up right after its answer, while Falcon still answers
 // the caller. Falcon must keep running and end both legs, also when the far
 // end rang first.
@@ -1098,6 +1243,39 @@ func TestFarEndWhoseAnswerCrossesTheCancelIsHungUp(t *testing.T) {
 	}
 }
 
+// The caller of a loop gets its answer first. A far end that answered and is
+// silent after that takes 5 seconds to hang up.
+func TestCallerOfALoopDoesNotWaitForASilentFarEnd(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow})
+	first, silent := make(chan int, 1), make(chan struct{})
+	first <- 180
+	atFarEnd := h.rawFarEnd(first, func(invite, cancel func(code int)) { invite(200); cancel(200); <-silent })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
+		result <- err
+	}()
+	invite := wantRequest(t, atFarEnd, sip.INVITE)
+	var c *call
+	waitFor(t, "leg B", 3*time.Second, func() bool { c = h.br.lookup(callIDOf(invite)); return c != nil })
+	c.abortLoop()
+	select {
+	case err := <-result:
+		var dr *sipgo.ErrDialogResponse
+		if !errors.As(err, &dr) || dr.Res.StatusCode != 482 {
+			t.Errorf("want 482, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("the caller waits for the far end")
+	}
+	close(silent)
+	wantRequest(t, atFarEnd, sip.CANCEL)
+	wantRequest(t, atFarEnd, sip.ACK)
+	wantRequest(t, atFarEnd, sip.BYE)
+}
+
 // A caller can cancel before the far end rings. No CANCEL can go out until
 // it rings. A far end that then answers 487 gets the ACK for that, no BYE.
 func TestCancelWaitsUntilTheFarEndRings(t *testing.T) {
@@ -1207,7 +1385,7 @@ func TestCallerCancelsJustBeforeItsAnswer(t *testing.T) {
 	c.mu.Unlock()
 	h.wantBye(c.b.InviteRequest)
 	waitFor(t, "row closed", 2*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
-	if row := h.mediaRow(c.id); row.EndedBy != endCaller || row.Status != 487 {
+	if row := h.mediaRow(c.id); row.EndedBy != endCaller || row.Status != 487 || row.ConnectMS != 0 {
 		t.Fatalf("row %+v", row)
 	}
 	select {
@@ -1337,20 +1515,59 @@ func TestStopHangsUpAllCallsAtOnce(t *testing.T) {
 	close(confirm)
 }
 
-// stopOn is a process log that stops Falcon when it gets a line, and waits
-// until the stop has read the list of calls.
-type stopOn struct {
-	line string
-	h    *harness
+// A far end can hang up just before a stop. The caller then gets a BYE for
+// each, and the second one counts when it refuses the first. The call is over
+// after the first one, and the stop must still wait for the second.
+func TestStopWaitsForEachBye(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	first, second := make(chan struct{}), make(chan struct{})
+	arrived, answer := make(chan struct{}, 2), make(chan chan struct{}, 2)
+	answer <- first
+	answer <- second
+	h.sw.onBye = func(*sip.Request) { mine := <-answer; arrived <- struct{}{}; <-mine }
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dlgA, c := h.answered(ctx)
+	_ = dlgA.Ack(ctx)
+	waitFor(t, "the caller's ACK", 3*time.Second, func() bool { return c.a.LoadState() == sip.DialogStateConfirmed })
+	h.sw.mu.Lock()
+	farEnd := h.sw.dlgB[c.bID]
+	h.sw.mu.Unlock()
+	go func() { _ = farEnd.Bye(ctx) }()
+	<-arrived
+	h.cancel()
+	<-arrived
+	close(first)
+	waitFor(t, "row closed", 3*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
+	select {
+	case <-h.done:
+		t.Fatal("the stop did not wait for the second BYE")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(second)
 }
 
-func (s stopOn) Write(p []byte) (int, error) {
-	if strings.Contains(string(p), s.line) {
-		s.h.cancel()
-		for s.h.br.track(&s.h.br.setups) {
-			s.h.br.setups.Done()
-			time.Sleep(time.Millisecond)
-		}
+// beforeListed runs do between the count of a call and its place in the list
+// of calls. There is no folder for recordings, so Falcon logs a line then.
+func (h *harness) beforeListed(do func()) {
+	h.t.Helper()
+	if err := os.WriteFile(h.dir, nil, 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	prev := log.Writer()
+	log.SetOutput(onLine{"recording off", do})
+	h.t.Cleanup(func() { log.SetOutput(prev) })
+}
+
+// onLine is a process log that runs do when it gets a line.
+type onLine struct {
+	line string
+	do   func()
+}
+
+func (l onLine) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), l.line) {
+		l.do()
 	}
 	return len(p), nil
 }
@@ -1360,13 +1577,13 @@ func (s stopOn) Write(p []byte) (int, error) {
 func TestStopEndsACallThatIsNotListedYet(t *testing.T) {
 	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
 	h.sw.onB = func(in *inbound) { <-in.dlg.Context().Done() }
-	// No folder for recordings, so Falcon logs a line at the right moment.
-	if err := os.WriteFile(h.dir, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	prev := log.Writer()
-	log.SetOutput(stopOn{"recording off", h})
-	defer log.SetOutput(prev)
+	h.beforeListed(func() {
+		h.cancel()
+		for h.br.track(&h.br.setups) { // until the stop has read the list
+			h.br.setups.Done()
+			time.Sleep(time.Millisecond)
+		}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
@@ -1378,6 +1595,37 @@ func TestStopEndsACallThatIsNotListedYet(t *testing.T) {
 	case <-h.done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("the stop waits for the call")
+	}
+}
+
+// A stop can also come right after the call got its place in that list. The far
+// end rings a moment later, and must get its CANCEL.
+func TestStopCancelsACallThatWasJustListed(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	cancelled := make(chan struct{})
+	h.sw.onB = func(in *inbound) {
+		_ = in.dlg.Respond(180, "Ringing", nil)
+		<-in.dlg.Context().Done()
+		close(cancelled)
+	}
+	h.beforeListed(func() {
+		locked := make(chan struct{})
+		go takeTurns(&h.br.mu, 0, func() { close(locked) }, h.cancel)
+		<-locked
+	})
+	// On one processor the stop goes on when it gets the lock, and the call
+	// that gave the lock away waits.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() { _, _, _ = h.sw.call(ctx, h.bridgeAddr(), 30000) }()
+	select {
+	case <-cancelled:
+	case <-time.After(3 * time.Second):
+		if len(h.sw.legBs) == 0 {
+			t.Skip("the stop came before the call was listed, as in the test above") // On a busy machine.
+		}
+		t.Fatal("the far end rings on after the stop")
 	}
 }
 

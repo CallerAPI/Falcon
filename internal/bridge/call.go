@@ -183,10 +183,11 @@ type call struct {
 	torn       sync.Once
 	done       chan struct{}
 	finalizing sync.WaitGroup
-	callerBye  atomic.Bool // the caller sent a BYE
-	calleeBye  atomic.Bool // the far end sent a BYE
-	byeB       sync.Mutex  // held while a BYE to the far end is open
-	byeSent    bool        // under byeB: the far end got its BYE
+	callerBye  atomic.Bool  // the caller sent a BYE
+	calleeBye  atomic.Bool  // the far end sent a BYE
+	calleeTag  atomic.Value // the tag in that BYE: another phone can have sent it
+	byeB       sync.Mutex   // held while a BYE to the far end is open
+	byeSent    bool         // under byeB: the far end got its BYE
 }
 
 // later runs one database write of this call after the ones before it, so
@@ -807,6 +808,8 @@ func (c *call) bye(req *sip.Request, tx sip.ServerTransaction) {
 		c.hangupB()
 		c.teardown(endCaller)
 	case c.bID:
+		theirs, _ := tagsOf(req)
+		c.calleeTag.Store(theirs)
 		_ = c.b.ReadBye(req, answeredBye{tx})
 		c.finalA(480, nil)
 		c.hangupA()
@@ -890,20 +893,46 @@ func (c *call) hangupA() {
 
 // hangupB hangs up a far end that answered, with one BYE. None can go out
 // before Falcon's ACK, so a hangup that comes earlier leaves it to a later
-// one. The lock makes a second hangup wait for the end of the first BYE.
+// one. The lock makes a second hangup wait for the end of the first BYE. A
+// far end that hung up gets none, also when Falcon's ACK confirmed its dialog
+// again. A BYE of another phone does not count.
 func (c *call) hangupB() {
 	if !c.isAnswered() {
 		return
 	}
 	c.byeB.Lock()
 	defer c.byeB.Unlock()
-	if c.byeSent || c.b.LoadState() != sip.DialogStateConfirmed {
+	_, farEnd := tagsOf(c.b.InviteResponse)
+	if c.byeSent || c.calleeTag.Load() == farEnd || c.b.LoadState() != sip.DialogStateConfirmed {
 		return
 	}
 	c.byeSent = true
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = c.b.Bye(ctx)
+}
+
+// hangupLoser hangs up a phone whose 200 is not the one Falcon took. It sends
+// its 200 again until it gets an ACK, so one that is too early here comes back.
+func (c *call) hangupLoser(ok *sip.Response) {
+	if callIDOf(ok) == c.id || !c.isAnswered() {
+		return
+	}
+	_, winner := tagsOf(c.b.InviteResponse)
+	if _, tag := tagsOf(ok); tag == winner {
+		return
+	}
+	bye, err := byeAsCaller(c.b.InviteRequest, ok)
+	if err != nil {
+		return
+	}
+	ack := bye.Clone()
+	ack.Method = sip.ACK
+	ack.ReplaceHeader(&sip.CSeqHeader{SeqNo: c.b.InviteRequest.CSeq().SeqNo, MethodName: sip.ACK})
+	_ = c.s.cli.WriteRequest(ack, fromFalcon)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = c.s.cli.Do(ctx, bye, fromFalcon)
 }
 
 // teardown releases the call once: audio, ports, the FAS verdict, the
@@ -956,6 +985,9 @@ func (c *call) finish() {
 	row.EndedBy, row.Status, row.Codec, row.FASAction = c.endedBy, c.status, c.codec, c.fasAction
 	answered, decodable, connected := c.answered, c.decodable, c.connected
 	connectAt, endAt := c.connectAt, c.endAt
+	if !connected {
+		row.ConnectMS = 0 // The caller cancelled before Falcon's 200.
+	}
 	saved := c.live.BOK != ""
 	c.mu.Unlock()
 	if saved {

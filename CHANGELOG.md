@@ -123,6 +123,12 @@ Fixed
   and the call is stored as ended by the callee. Before, the caller sometimes
   got `503`, which makes a switch try its next vendor, or the call was stored
   as failed.
+- When a proxy rings two phones and both answer, the bridge hangs up the
+  second one. Before, that phone got no ACK and no BYE and stayed up until it
+  gave up by itself.
+- A far end that hangs up before the ACK of Falcon gets no BYE after its own.
+- A call that the caller cancels just before the `200` of Falcon has no
+  connect time in its row any more.
 - The call bridge carries calls that reach it over TCP. Before, each of them
   got `503` with `X-Falcon-Bridge: outbound-failed` when Falcon listened on
   `0.0.0.0`. On one fixed address, the second leg went back to the caller or
