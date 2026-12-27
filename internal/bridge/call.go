@@ -184,6 +184,7 @@ type call struct {
 	done       chan struct{}
 	finalizing sync.WaitGroup
 	callerBye  atomic.Bool // the caller sent a BYE
+	calleeBye  atomic.Bool // the far end sent a BYE
 	byeB       sync.Mutex  // held while a BYE to the far end is open
 	byeSent    bool        // under byeB: the far end got its BYE
 }
@@ -221,9 +222,15 @@ func (c *call) dialogInvite() *sip.Request {
 	return c.aReq
 }
 
+// contact is where the other side sends its ACK and BYE. With no transport in
+// it, a switch sends them over UDP (RFC 3263 4.1), also for a call over TCP.
 func (c *call) contact() sip.Header {
 	_, port := c.s.viaAddr()
-	return &sip.ContactHeader{Address: sip.Uri{Scheme: "sip", User: "falcon", Host: c.host, Port: port}}
+	uri := sip.Uri{Scheme: "sip", User: "falcon", Host: c.host, Port: port}
+	if sip.IsReliable(c.aReq.Transport()) {
+		uri.UriParams = sip.HeaderParams{{K: "transport", V: sip.NetworkToLower(c.aReq.Transport())}}
+	}
+	return &sip.ContactHeader{Address: uri}
 }
 
 // run sets the call up. It returns once leg A has a final answer.
@@ -303,7 +310,7 @@ func (c *call) run() {
 	})
 	key := loopKey(c.row.From, bReq.Recipient.User)
 	s.markPending(key, c)
-	b, err := s.dua.WriteInvite(s.base(), bReq)
+	b, err := s.dua.WriteInvite(s.base(), bReq, fromFalcon)
 	if err != nil {
 		stopWait()
 		s.clearPending(key)
@@ -354,7 +361,7 @@ func (c *call) run() {
 		status, why := s.cfg.PassStatus, endFailed
 		if c.isLooped() {
 			status = 482
-		} else if b.LoadState() == sip.DialogStateEnded {
+		} else if c.calleeBye.Load() {
 			// The far end hung up while it rang. ReadBye ends WaitAnswer
 			// before bye can end the call, so both must say the same.
 			status, why = 480, endCallee
@@ -409,7 +416,7 @@ func (c *call) waitAnswer(wait context.Context) error {
 			return
 		}
 		time.AfterFunc(64*sip.T1, func() { end(sipgo.WaitAnswerForceCancelErr) })
-		_, _ = c.s.cli.Do(context.Background(), cancelOf(c.b.InviteRequest))
+		_, _ = c.s.cli.Do(context.Background(), cancelOf(c.b.InviteRequest), fromFalcon)
 	})
 	defer stop()
 	seen := 0
@@ -764,29 +771,43 @@ func (c *call) ack(req *sip.Request, tx sip.ServerTransaction) {
 	}
 }
 
+// answeredBye is the transaction of a BYE that has its 200. ReadBye must not
+// send another one.
+type answeredBye struct{ sip.ServerTransaction }
+
+func (answeredBye) Respond(*sip.Response) error { return nil }
+
 // bye ends the other leg the moment one leg hangs up. Leaving the far
 // end up after the caller hangs up is the false answer the bridge exists
 // to prevent.
 func (c *call) bye(req *sip.Request, tx sip.ServerTransaction) {
-	if !c.inDialog(req) {
+	ok := c.inDialog(req)
+	if ok {
+		hungUp := &c.calleeBye
+		if callIDOf(req) == c.id {
+			hungUp = &c.callerBye
+		}
+		// Before the 200, because the next message of that side can follow it
+		// at once, and before ReadBye, because that wakes run and connect.
+		before := hungUp.Swap(true)
+		// Not left to ReadBye. Over TCP the transaction can end before Respond
+		// returns, and sipgo returns that end as an error, although the 200
+		// went out. A BYE whose 200 did not go out ends nothing.
+		err := tx.Respond(sip.NewResponseFromRequest(req, 200, "OK", nil))
+		ok = err == nil || errors.Is(err, sip.ErrTransactionTerminated)
+		hungUp.Store(ok || before) // A BYE before this one can have ended the leg.
+	}
+	if !ok {
 		_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
 		return
 	}
 	switch callIDOf(req) {
 	case c.id:
-		// Before ReadBye, because that ends the wait in connect.
-		c.callerBye.Store(true)
-		if err := c.a.ReadBye(req, tx); err != nil {
-			_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
-			return
-		}
+		_ = c.a.ReadBye(req, answeredBye{tx})
 		c.hangupB()
 		c.teardown(endCaller)
 	case c.bID:
-		if err := c.b.ReadBye(req, tx); err != nil {
-			_ = tx.Respond(sip.NewResponseFromRequest(req, 481, "Call/Transaction Does Not Exist", nil))
-			return
-		}
+		_ = c.b.ReadBye(req, answeredBye{tx})
 		c.finalA(480, nil)
 		c.hangupA()
 		c.teardown(endCallee)

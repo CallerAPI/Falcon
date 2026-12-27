@@ -139,6 +139,33 @@ type Server struct {
 // cancelled before the SIP stack closes.
 const setupDrain = 3 * time.Second
 
+// tcpTimeout bounds a TCP connect, and a write to a peer that reads nothing.
+// Each new write to that peer starts the time again for the ones that wait.
+const tcpTimeout = 5 * time.Second
+
+// tcpTransport is the TCP side of sipgo. Each connection that Falcon opens
+// leaves from the address it listens on, because a switch knows Falcon by it.
+// By default a connect takes up to a minute, and a write has no limit.
+func tcpTransport(listen net.Addr) *sip.TransportTCP {
+	from := *listen.(*net.TCPAddr)
+	from.Port = 0
+	return &sip.TransportTCP{
+		WriteTimeout: tcpTimeout,
+		DialerCreate: func(net.Addr) net.Dialer { return net.Dialer{Timeout: tcpTimeout, LocalAddr: &from} },
+	}
+}
+
+// fromFalcon builds a request that Falcon starts. Over UDP it leaves from the
+// SIP port. Over TCP it must not name that port: sipgo then takes any
+// connection that a switch opened to it, whatever the destination is.
+func fromFalcon(c *sipgo.Client, req *sip.Request) error {
+	err := sipgo.ClientRequestBuild(c, req)
+	if sip.IsReliable(req.Transport()) {
+		req.Laddr = sip.Addr{}
+	}
+	return err
+}
+
 // New binds the SIP sockets so a bad address fails at start.
 func New(cfg Config, screen Screener, ctl Controls, sink Sink, calls CallLog) (*Server, error) {
 	if screen == nil || ctl == nil || calls == nil {
@@ -174,7 +201,8 @@ func New(cfg Config, screen Screener, ctl Controls, sink Sink, calls CallLog) (*
 	ua, err := sipgo.NewUA(
 		sipgo.WithUserAgent("Falcon/"+cfg.Version),
 		sipgo.WithUserAgentTransactionLayerOptions(sip.WithTransactionLayerLogger(quiet), sip.WithTransactionLayerUnhandledResponseHandler(sipguard.UnhandledResponse)),
-		sipgo.WithUserAgentTransportLayerOptions(sip.WithTransportLayerLogger(quiet), sipguard.TransportLayerOption()),
+		sipgo.WithUserAgentTransportLayerOptions(sip.WithTransportLayerLogger(quiet), sipguard.TransportLayerOption(),
+			sip.WithTransportLayerTransports(sip.TransportsConfig{TCP: tcpTransport(tcp.Addr())})),
 	)
 	if err != nil {
 		s.closeSockets()

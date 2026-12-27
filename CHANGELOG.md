@@ -123,6 +123,18 @@ Fixed
   and the call is stored as ended by the callee. Before, the caller sometimes
   got `503`, which makes a switch try its next vendor, or the call was stored
   as failed.
+- The call bridge carries calls that reach it over TCP. Before, each of them
+  got `503` with `X-Falcon-Bridge: outbound-failed` when Falcon listened on
+  `0.0.0.0`. On one fixed address, the second leg went back to the caller or
+  to another switch that was connected. Falcon now opens a TCP connection to
+  the far end, from the address it listens on, so the switch must accept TCP
+  from Falcon. If it does not connect in 5 seconds, the switch gets the `503`.
+  The `Contact` of Falcon now says `transport=tcp`. Without it, FreeSWITCH
+  sent the ACK and the BYE of such a call over UDP.
+- Over TCP, a hangup that Falcon answers with `200` ends the other leg. Before,
+  7 of 4,146 did not in our test, and the other leg stayed up as long as it
+  sent audio.
+- A TCP peer that no longer reads or sends does not keep Falcon from stopping.
 - A stop of Falcon hangs up all bridged calls at once. Before, each caller
   that had not sent its ACK held up the calls after it for 5 seconds, and a
   call that came in at that moment could keep Falcon from stopping.

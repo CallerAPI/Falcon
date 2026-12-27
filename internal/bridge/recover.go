@@ -143,7 +143,7 @@ func (s *Server) byeLeftover(ctx context.Context, row store.LiveCall) (int, int)
 	ok := 0
 	for _, bye := range byes {
 		bctx, cancel := context.WithTimeout(ctx, leftoverByeTimeout)
-		res, err := s.dua.Client.Do(bctx, bye)
+		res, err := s.dua.Client.Do(bctx, bye, fromFalcon)
 		cancel()
 		switch {
 		case err != nil:

@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"math"
 	"math/rand"
@@ -107,6 +108,8 @@ type options struct {
 	carryAll   bool
 	direction  string
 	calls      func(*store.SQLite) CallLog
+	network    string // of the switch: udp or tcp
+	host       string // that Falcon listens on
 
 	beforeConnect func()
 }
@@ -132,6 +135,12 @@ func newHarness(t *testing.T, o options) *harness {
 	if o.rtpTimeout == 0 {
 		o.rtpTimeout = 30 * time.Second
 	}
+	if o.network == "" {
+		o.network = "udp"
+	}
+	if o.host == "" {
+		o.host = "127.0.0.1"
+	}
 	if o.peers == nil {
 		o.peers = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
 	}
@@ -146,22 +155,23 @@ func newHarness(t *testing.T, o options) *harness {
 	if o.calls != nil {
 		calls = o.calls(db)
 	}
+	mediaIP := o.host
+	if mediaIP == "0.0.0.0" {
+		mediaIP = "127.0.0.1"
+	}
 	nextPorts()
-	br, err := New(Config{
-		Listen: "127.0.0.1:0", Peers: o.peers, MediaIP: "127.0.0.1",
+	br := newBridge(t, Config{
+		Listen: o.host, Peers: o.peers, MediaIP: mediaIP,
 		RTPPortMin: portBase, RTPPortMax: portBase + 199, MaxCalls: 20,
 		MaxDuration: time.Hour, RTPTimeout: o.rtpTimeout, ScreenTimeout: time.Second,
 		RecordingsDir: h.dir, RecordMax: 120, FASHold: 1500 * time.Millisecond, FASMaxRingback: 2 * time.Second,
 		PassStatus: 503, Direction: o.direction, Version: "test", InstallID: "0123456789abcdef",
 	}, h.screen, fakeControls{mode: o.mode, fasMode: o.fasMode, carryAll: o.carryAll, beforeConnect: o.beforeConnect}, h.sink, calls)
-	if err != nil {
-		t.Fatal(err)
-	}
 	h.br = br
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
 	go func() { _ = br.Serve(ctx); close(h.done) }()
-	h.sw = newFakeSwitch(t)
+	h.sw = newFakeSwitch(t, o.network)
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -175,13 +185,47 @@ func newHarness(t *testing.T, o options) *harness {
 	// A call sent before sipgo serves the socket of the switch fails: sipgo
 	// then binds the same port a second time.
 	waitFor(t, "SIP sockets", 2*listenWait, func() bool {
-		_, err := h.sw.ua.TransportLayer().GetConnection("udp", h.sw.conn.LocalAddr().String())
-		return err == nil && br.listening(ctx)
+		_, err := h.sw.ua.TransportLayer().GetConnection("udp", h.sw.addr)
+		return (err == nil || o.network == "tcp") && br.listening(ctx)
 	})
 	return h
 }
 
-func (h *harness) bridgeAddr() string { return h.br.UDPAddr().String() }
+// newBridge listens on one port for UDP and TCP, as a real install does.
+// cfg.Listen has only the host. A port that is free for one can be taken for
+// the other, so newBridge tries again.
+func newBridge(t *testing.T, cfg Config, screen Screener, ctl Controls, sink Sink, calls CallLog) (br *Server) {
+	t.Helper()
+	host := cfg.Listen
+	waitFor(t, "a port that is free for UDP and TCP", 5*time.Second, func() bool {
+		free, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, port, _ := net.SplitHostPort(free.Addr().String())
+		_ = free.Close()
+		cfg.Listen = net.JoinHostPort(host, port)
+		br, err = New(cfg, screen, ctl, sink, calls)
+		return err == nil
+	})
+	return br
+}
+
+func (h *harness) bridgeAddr() string {
+	host, port := h.br.viaAddr()
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// route sends the calls of the test number to target.
+func (h *harness) route(target string) {
+	h.t.Helper()
+	if _, err := h.db.PutRoute(context.Background(), store.Route{Prefix: "+1", Label: "far end", Carry: store.CarryAll, Target: target}); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.br.ReloadRoutes(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+}
 
 // fakeSwitch is a class 4 switch on loopback: it originates leg A to the
 // bridge and terminates the leg the bridge sends back.
@@ -191,7 +235,9 @@ type fakeSwitch struct {
 	srv   *sipgo.Server
 	cli   *sipgo.Client
 	dua   *sipgo.DialogUA
-	conn  net.PacketConn
+	conn  io.Closer
+	addr  string
+	proto string // udp or tcp
 	onB   func(in *inbound)
 	onBye func(bye *sip.Request) // runs before the switch answers a BYE
 	legBs chan *inbound
@@ -207,18 +253,33 @@ type inbound struct {
 	dlg *sipgo.DialogServerSession
 }
 
-func newFakeSwitch(t *testing.T) *fakeSwitch {
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+func newFakeSwitch(t *testing.T, proto string) *fakeSwitch {
 	ua, _ := sipgo.NewUA(sipgo.WithUserAgent("FakeSwitch"))
 	srv, _ := sipgo.NewServer(ua)
-	_, portText, _ := net.SplitHostPort(conn.LocalAddr().String())
+	var conn io.Closer
+	var addr string
+	var serve func() error
+	client := []sipgo.ClientOption{sipgo.WithClientHostname("127.0.0.1")}
+	if proto == "tcp" {
+		// Calls to Falcon leave from another port, as those of a real switch.
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, addr, serve = ln, ln.Addr().String(), func() error { return srv.ServeTCP(ln) }
+	} else {
+		udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, addr, serve = udp, udp.LocalAddr().String(), func() error { return srv.ServeUDP(udp) }
+		client = append(client, sipgo.WithClientConnectionAddr(addr))
+	}
+	_, portText, _ := net.SplitHostPort(addr)
 	port, _ := strconv.Atoi(portText)
-	cli, _ := sipgo.NewClient(ua, sipgo.WithClientHostname("127.0.0.1"), sipgo.WithClientPort(port), sipgo.WithClientConnectionAddr(conn.LocalAddr().String()))
+	cli, _ := sipgo.NewClient(ua, append(client, sipgo.WithClientPort(port))...)
 	sw := &fakeSwitch{
-		t: t, ua: ua, srv: srv, cli: cli, conn: conn,
+		t: t, ua: ua, srv: srv, cli: cli, conn: conn, addr: addr, proto: proto,
 		dua:   &sipgo.DialogUA{Client: cli, ContactHDR: sip.ContactHeader{Address: sip.Uri{Scheme: "sip", User: "switch", Host: "127.0.0.1", Port: port}}},
 		legBs: make(chan *inbound, 4), byes: make(chan *sip.Request, 8),
 		dlgB: map[string]*sipgo.DialogServerSession{}, dlgA: map[string]*sipgo.DialogClientSession{},
@@ -263,7 +324,7 @@ func newFakeSwitch(t *testing.T) *fakeSwitch {
 		}
 		sw.byes <- req
 	})
-	go func() { _ = srv.ServeUDP(conn) }()
+	go func() { _ = serve() }()
 	return sw
 }
 
@@ -306,6 +367,7 @@ func (sw *fakeSwitch) invite(ctx context.Context, bridge string, rtpPort int, ex
 		req.AppendHeader(h)
 	}
 	req.SetBody(sdpFor(rtpPort))
+	req.SetTransport(strings.ToUpper(sw.proto))
 	dlg, err := sw.dua.WriteInvite(ctx, req)
 	if err != nil {
 		return nil, err
@@ -632,17 +694,22 @@ func TestCallerThatNeverSendsItsAckIsHungUpByFalcon(t *testing.T) {
 	}
 }
 
-// strayBye sends a BYE with these tags and returns the answer of Falcon.
-func (h *harness) strayBye(ctx context.Context, from, to sip.HeaderParams, callID string, cseq uint32) int {
-	h.t.Helper()
-	addr := h.br.UDPAddr().(*net.UDPAddr)
-	uri := sip.Uri{Scheme: "sip", User: "falcon", Host: addr.IP.String(), Port: addr.Port}
+// byeWith builds a BYE to Falcon with these tags.
+func (h *harness) byeWith(from, to sip.HeaderParams, callID string, cseq uint32) *sip.Request {
+	uri := sip.Uri{Scheme: "sip", User: "falcon", Host: "127.0.0.1", Port: h.br.UDPAddr().(*net.UDPAddr).Port}
 	bye, id := sip.NewRequest(sip.BYE, uri), sip.CallIDHeader(callID)
 	bye.AppendHeader(&sip.FromHeader{Address: uri, Params: from.Clone()})
 	bye.AppendHeader(&sip.ToHeader{Address: uri, Params: to.Clone()})
 	bye.AppendHeader(&id)
 	bye.AppendHeader(&sip.CSeqHeader{SeqNo: cseq, MethodName: sip.BYE})
-	res, err := h.sw.cli.Do(ctx, bye)
+	bye.SetTransport(strings.ToUpper(h.sw.proto))
+	return bye
+}
+
+// strayBye sends a BYE with these tags and returns the answer of Falcon.
+func (h *harness) strayBye(ctx context.Context, from, to sip.HeaderParams, callID string, cseq uint32) int {
+	h.t.Helper()
+	res, err := h.sw.cli.Do(ctx, h.byeWith(from, to, callID, cseq))
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -747,6 +814,7 @@ func TestRunAnswersForAFarEndThatHungUpWhileItRang(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	// The first half of bye. Nothing but run can answer the caller now.
+	c.calleeBye.Store(true)
 	if err := c.b.ReadBye(bye, respondTx{respond: func(int) error { return nil }}); err != nil {
 		t.Fatal(err)
 	}
@@ -930,12 +998,7 @@ func (h *harness) rawFarEnd(first <-chan int, onCancel func(invite, cancel func(
 		h.t.Fatal(err)
 	}
 	h.t.Cleanup(func() { _ = conn.Close() })
-	if _, err := h.db.PutRoute(context.Background(), store.Route{Prefix: "+1415", Label: "far end", Carry: store.CarryAll, Target: conn.LocalAddr().String()}); err != nil {
-		h.t.Fatal(err)
-	}
-	if err := h.br.ReloadRoutes(context.Background()); err != nil {
-		h.t.Fatal(err)
-	}
+	h.route(conn.LocalAddr().String())
 	got := make(chan *sip.Request, 16)
 	go func() {
 		var invite *sip.Request
@@ -952,6 +1015,9 @@ func (h *harness) rawFarEnd(first <-chan int, onCancel func(invite, cancel func(
 				continue // A busy machine can make Falcon repeat a request.
 			}
 			seen[req.Method] = true
+			if from.String() != h.bridgeAddr() {
+				h.t.Errorf("%s came from %s, not from Falcon's SIP port", req.Method, from)
+			}
 			got <- req
 			answer := func(req *sip.Request, code int) {
 				var body []byte
@@ -1658,7 +1724,13 @@ func TestCallShorterThanAMillisecondHasEnded(t *testing.T) {
 // A crash leaves calls up on the switch. The next start hangs them up on
 // both legs from what Falcon saved when the call was answered.
 func TestRestartHangsUpCallsACrashLeftUp(t *testing.T) {
-	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	for _, network := range []string{"udp", "tcp"} {
+		t.Run(network, func(t *testing.T) { restartHangsUp(t, network) })
+	}
+}
+
+func restartHangsUp(t *testing.T, network string) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true, network: network})
 	caller, callee := newEndpoint(t), newEndpoint(t)
 	h.sw.onB = answerWith(callee.port(), false)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1676,14 +1748,11 @@ func TestRestartHangsUpCallsACrashLeftUp(t *testing.T) {
 	})
 
 	nextPorts()
-	restarted, err := New(Config{
-		Listen: "127.0.0.1:0", Peers: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, MediaIP: "127.0.0.1",
+	restarted := newBridge(t, Config{
+		Listen: "127.0.0.1", Peers: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, MediaIP: "127.0.0.1",
 		RTPPortMin: portBase, RTPPortMax: portBase + 199, MaxCalls: 20, MaxDuration: time.Hour,
 		RTPTimeout: 30 * time.Second, ScreenTimeout: time.Second, PassStatus: 503, Version: "test", InstallID: "fedcba9876543210",
 	}, h.screen, fakeControls{mode: "enforce", fasMode: "monitor"}, h.sink, h.db)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Before sipgo serves the socket, a BYE would bind a second socket on
 	// the same port and fail. The call must stay saved, not be dropped.
 	rows, _ := h.db.LiveCalls(context.Background())
@@ -1697,6 +1766,13 @@ func TestRestartHangsUpCallsACrashLeftUp(t *testing.T) {
 	case bye := <-h.sw.byes:
 		t.Fatalf("BYE for %s went out before SIP was up", callIDOf(bye))
 	default:
+	}
+	if network == "tcp" {
+		// Another switch can be back before the BYEs go out. They are not for it.
+		go func() { _ = restarted.srv.ServeTCP(restarted.tcp) }()
+		other := newFakeSwitch(t, "tcp")
+		t.Cleanup(other.close)
+		other.connect(ctx, restarted.tcp.Addr().String())
 	}
 	rctx, rcancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

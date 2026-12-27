@@ -705,6 +705,10 @@ Open UDP and TCP 5060 and UDP 20000 to 29999 (the RTP ports) from the
 switch to Falcon. Falcon drops all SIP from addresses that are not in
 `FALCON_SIP_PEERS`.
 
+A call that reaches Falcon over TCP also leaves it over TCP. The switch must
+then accept TCP from Falcon on the port in its `Via` header, and so must the
+Send to address of a route.
+
 ### Outbound calls
 
 Outbound calls are calls your customers send to the switch. They reach
