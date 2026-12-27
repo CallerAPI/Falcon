@@ -705,6 +705,84 @@ func TestByeWhileTheFarEndRings(t *testing.T) {
 	if err := <-result; !errors.As(err, &dr) || dr.Res.StatusCode != 480 {
 		t.Fatalf("want 480, got %v", err)
 	}
+	waitFor(t, "row closed", 3*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
+	if row := h.mediaRow(c.id); row.EndedBy != endCallee || row.Status != 480 {
+		t.Fatalf("the far end hung up while it rang: row %+v", row)
+	}
+}
+
+// respondTx passes the code of each response to respond.
+type respondTx struct {
+	sip.ServerTransaction
+	respond func(code int) error
+}
+
+func (tx respondTx) Respond(res *sip.Response) error { return tx.respond(res.StatusCode) }
+
+// ReadBye wakes run before bye goes on, so run can be the one that answers
+// the caller. A BYE whose 200 does not go out ends nothing yet: the far end
+// sends it again.
+func TestRunAnswersForAFarEndThatHungUpWhileItRang(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	h.sw.onB = func(in *inbound) { <-in.dlg.Context().Done() }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := h.sw.call(ctx, h.bridgeAddr(), 30000)
+		result <- err
+	}()
+	c := h.ringing()
+	bye, id := sip.NewRequest(sip.BYE, c.b.InviteRequest.Recipient), sip.CallIDHeader(c.bID)
+	bye.AppendHeader(&id)
+	bye.AppendHeader(&sip.ToHeader{Params: c.b.InviteRequest.From().Params.Clone()})
+	var codes []int
+	c.bye(bye, respondTx{respond: func(code int) error { codes = append(codes, code); return sip.ErrTransactionTransport }})
+	if !slices.Equal(codes, []int{200, 481}) {
+		t.Fatalf("a BYE whose 200 does not go out got %v", codes)
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("a refused BYE ended the caller: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	// The first half of bye. Nothing but run can answer the caller now.
+	if err := c.b.ReadBye(bye, respondTx{respond: func(int) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	var dr *sipgo.ErrDialogResponse
+	if err := <-result; !errors.As(err, &dr) || dr.Res.StatusCode != 480 {
+		t.Fatalf("want 480, got %v", err)
+	}
+	waitFor(t, "row closed", 3*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
+	if row := h.mediaRow(c.id); row.EndedBy != endCallee || row.Status != 480 {
+		t.Fatalf("row %+v", row)
+	}
+}
+
+// When run returns, sipgo ends the transaction of the caller. So run must not
+// pass finalA while bye still writes the answer in it.
+func TestFinalAnswerIsWrittenBeforeASecondOneReturns(t *testing.T) {
+	writing, written := make(chan struct{}), make(chan struct{})
+	c := &call{aReq: sip.NewRequest(sip.INVITE, sip.Uri{}), aTx: respondTx{respond: func(int) error {
+		close(writing)
+		<-written
+		return nil
+	}}}
+	go c.finalA(480, nil)
+	<-writing
+	second := make(chan struct{})
+	go func() { c.finalA(503, nil); close(second) }()
+	select {
+	case <-second:
+		t.Fatal("returned before the answer was written")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(written)
+	<-second
+	if c.status != 480 {
+		t.Fatalf("status %d", c.status)
+	}
 }
 
 // A peer can write the tags of its BYE in another way than those of its

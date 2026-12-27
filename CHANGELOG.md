@@ -119,6 +119,10 @@ Fixed
 - A BYE ends a bridged call only when its tags fit the call. Before, the
   Call-ID was enough. A proxy that rings two phones can pass on a BYE from
   the phone that lost.
+- When the far end sends a BYE while it still rings, the caller gets `480`
+  and the call is stored as ended by the callee. Before, the caller sometimes
+  got `503`, which makes a switch try its next vendor, or the call was stored
+  as failed.
 - A stop of Falcon hangs up all bridged calls at once. Before, each caller
   that had not sent its ACK held up the calls after it for 5 seconds, and a
   call that came in at that moment could keep Falcon from stopping.

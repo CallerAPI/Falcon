@@ -351,9 +351,13 @@ func (c *call) run() {
 	stopWait()
 	if err != nil {
 		var dr *sipgo.ErrDialogResponse
-		status := s.cfg.PassStatus
+		status, why := s.cfg.PassStatus, endFailed
 		if c.isLooped() {
 			status = 482
+		} else if b.LoadState() == sip.DialogStateEnded {
+			// The far end hung up while it rang. ReadBye ends WaitAnswer
+			// before bye can end the call, so both must say the same.
+			status, why = 480, endCallee
 		} else if errors.As(err, &dr) {
 			status = mapFailure(dr.Res.StatusCode, s.cfg.PassStatus)
 			if dr.Res.StatusCode == 401 || dr.Res.StatusCode == 403 || dr.Res.StatusCode == 407 {
@@ -362,7 +366,7 @@ func (c *call) run() {
 		}
 		c.finalA(status, nil)
 		c.dropAnswer()
-		c.teardown(endFailed)
+		c.teardown(why)
 		return
 	}
 	now := time.Now()
@@ -684,16 +688,16 @@ func (c *call) failAnswered(status int) {
 }
 
 // finalA sends one final failure to an unanswered caller. It writes before
-// it returns: sipgo ends an INVITE transaction that has no final response
-// when the INVITE handler returns, and the response would be lost.
+// it returns, and a second call waits for that: sipgo ends an INVITE
+// transaction that has no final response when the INVITE handler returns. The
+// response would be lost, or repeated for 32 seconds because no ACK matches.
 func (c *call) finalA(status int, headers map[string]string) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.finalSent {
-		c.mu.Unlock()
 		return
 	}
 	c.finalSent, c.status = true, status
-	c.mu.Unlock()
 	res := sip.NewResponseFromRequest(c.dialogInvite(), status, reasonPhrase(status), nil)
 	for k, v := range headers {
 		res.AppendHeader(sip.NewHeader(k, v))
