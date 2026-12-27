@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestNoKeyIsOff(t *testing.T) {
@@ -18,6 +20,43 @@ func TestNoKeyIsOff(t *testing.T) {
 	if _, err := c.View(context.Background(), ""); !errors.Is(err, ErrOff) {
 		t.Fatalf("view on a nil client: %v", err)
 	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A big file on a slow line takes longer than 30 seconds to send.
+func TestImportHasTwoMinutesAndViewThirtySeconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := New("https://api.example", "key-1")
+		var takes time.Duration
+		c.HTTP.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-time.After(takes):
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		})
+		ctx := context.Background()
+		takes = 119 * time.Second
+		if _, err := c.Import(ctx, []byte("1")); err != nil {
+			t.Errorf("import that takes %v: %v", takes, err)
+		}
+		takes = 29 * time.Second
+		if _, err := c.View(ctx, ""); err != nil {
+			t.Errorf("view that takes %v: %v", takes, err)
+		}
+		takes = 31 * time.Second
+		if _, err := c.View(ctx, ""); err == nil {
+			t.Errorf("view waited %v", takes)
+		}
+		takes = 121 * time.Second
+		if _, err := c.Import(ctx, []byte("1")); err == nil {
+			t.Errorf("import waited %v", takes)
+		}
+	})
 }
 
 func TestCallsTheFixedPathsWithTheKey(t *testing.T) {

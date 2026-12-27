@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/callerapi/falcon/internal/numbercheck"
 	"github.com/callerapi/falcon/internal/score"
 	"github.com/callerapi/falcon/internal/store"
 )
@@ -328,6 +330,44 @@ func TestModulesListTheBuiltIns(t *testing.T) {
 	}
 	if w := do(t, srv, http.MethodGet, "/v1/numbercheck/view", nil); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("number check without a key: %d", w.Code)
+	}
+}
+
+// The server gives a request a short time to arrive. A big file on a slow line
+// needs longer.
+func TestNumberCheckImportMayArriveSlowly(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer api.Close()
+	srv, _ := newTestServer(t)
+	srv.NumberCheck = numbercheck.New(api.URL, "key-1")
+	falcon := httptest.NewUnstartedServer(srv.Handler())
+	falcon.Config.ReadHeaderTimeout, falcon.Config.ReadTimeout = 5*time.Second, 200*time.Millisecond
+	falcon.Start()
+	defer falcon.Close()
+
+	body, file := io.Pipe()
+	go func() {
+		_, _ = io.WriteString(file, "1")
+		time.Sleep(600 * time.Millisecond)
+		_, _ = io.WriteString(file, "2")
+		_ = file.Close()
+	}()
+	req, err := http.NewRequest(http.MethodPost, falcon.URL+"/v1/numbercheck/import", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Falcon-Token", "secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(resp.Body)
+		t.Fatalf("a file that arrives slowly: %d %s", resp.StatusCode, msg)
 	}
 }
 

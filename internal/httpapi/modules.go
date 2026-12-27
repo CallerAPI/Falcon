@@ -195,6 +195,8 @@ func (s *Server) handleNumberCheck(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 			return
 		}
+		// The server reads any other request for 30 seconds at most.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
 		body, err := readUpload(r)
 		if err != nil || len(body) == 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "choose a file"})

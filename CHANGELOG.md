@@ -100,6 +100,9 @@ Changed
 
 Fixed
 
+- Number check: a file has two minutes to reach Falcon, and two minutes to go
+  on to CallerAPI. Before, each step was cut after 30 seconds, so a big file
+  on a slow line did not arrive.
 - The hourly clean-up works in steps of 1,000 calls and stores new calls in
   between, until nothing expired is left. It does not read again what it has
   blanked. Before, it had one minute for all of it, and new calls waited to

@@ -50,11 +50,12 @@ type Client struct {
 }
 
 // New returns nil when there is no key, so callers can test for nil.
+// Each call sets its own time limit.
 func New(baseURL, apiKey string) *Client {
 	if strings.TrimSpace(apiKey) == "" {
 		return nil
 	}
-	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), APIKey: apiKey, HTTP: &http.Client{Timeout: 30 * time.Second}}
+	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), APIKey: apiKey, HTTP: &http.Client{}}
 }
 
 // View returns the saved numbers. query filters by number.
