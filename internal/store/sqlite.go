@@ -1243,7 +1243,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 
 }
 
 // FleetActivity sums caller behaviour since a time, excluding one peer so
-// that peer can add its own local counts without counting twice.
+// that peer can add its own local counts without counting twice. Hidden
+// callers share one word and are not one caller, so they get no row.
 func (s *SQLite) FleetActivity(ctx context.Context, since time.Time, excludePeer string, limit int) (map[string]Activity, error) {
 	if limit <= 0 {
 		limit = 5000
@@ -1274,7 +1275,9 @@ WHERE received_unix >= ? AND from_num <> ''`
 		if err := rows.Scan(&from, &a.Calls, &a.DistinctCallees, &a.Completed, &a.Answered, &a.TalkSeconds, &a.HoneypotHits); err != nil {
 			return nil, err
 		}
-		out[from] = a
+		if !score.IsAnonymous(from) {
+			out[from] = a
+		}
 	}
 	return out, rows.Err()
 }

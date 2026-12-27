@@ -197,6 +197,28 @@ Fixed
   signals from the last hour of the calling number. Before, all callers
   that hide their number with the same word counted as one caller, so
   ordinary hidden calls were flagged.
+- A `From` with a host and no user part, such as `<sip:10.0.0.5>`, is a call
+  with no caller ID. FreeSWITCH and Cisco gateways send it. Before, Falcon made
+  a caller of the host, so all calls of a gateway were one caller. Each call
+  with a number in `P-Asserted-Identity` was flagged as a mismatch, and the
+  caller ID check rejected it. An address could look like a phone number and
+  went out with telemetry as one. The same goes for `P-Asserted-Identity` and
+  `Remote-Party-ID`. Calls shows such a caller as `unknown`, and the Overview
+  puts these calls in one row.
+- Upgrade note: such a call with no number in `P-Asserted-Identity` now scores
+  like any hidden call. It gets the 25 points of `anonymous_from_no_pai` from
+  the first call on, and not `caller_fanout` from about the 31st. With the
+  default settings that flags it, and with other signals it can reach
+  `challenge`.
+- Upgrade note: a number rule saved for such a host, for example a block of
+  `10005`, no longer matches these calls. Delete that rule. To block a gateway,
+  add a rule for its address.
+- A hidden caller ID with a parameter, such as `<sip:anonymous;x=y@host>`, is
+  read as hidden.
+- The dashboard offers no block or allow rule for a caller without a digit,
+  such as `anonymous`. Such a rule could not be saved.
+- The fleet hub no longer sends its members counts for hidden callers. A member
+  on 0.9.84 or older counted them as one caller.
 
 - The bridge logs less from the SIP library. A line keeps only the
   transport, the local address, the network, the method, the duration,

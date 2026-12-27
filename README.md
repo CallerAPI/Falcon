@@ -304,7 +304,8 @@ Then:
   webhook fires at once with `customer_id`, `calling_number`, the
   customer's numbers, and `suggested_action`.
 - For a hidden caller ID, Falcon checks the number in
-  `P-Asserted-Identity`. Without it, Falcon rejects the call.
+  `P-Asserted-Identity`. Without it, Falcon rejects the call. A `From` with a
+  host and no user part, such as `<sip:10.0.0.5>`, is a hidden caller ID too.
 - Every call from the customer carries the account label, so Calls,
   alerts, and the traceback pack can be filtered by customer.
 - The alert watcher pages when a customer's reject rate crosses

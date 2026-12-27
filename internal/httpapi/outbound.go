@@ -26,7 +26,8 @@ import (
 const MaxClipBytes = 32 << 20
 
 // behaviour fills the direction, customer, honeypot, and caller activity
-// parts of the enrichment. All of it comes from this install's own store.
+// parts of the enrichment. It comes from this install's own store. In a fleet
+// the caller activity of the other switches, read from the hub, is added.
 func (s *Server) behaviour(ctx context.Context, req ScreenRequest, snap sipmsg.Snapshot, en *score.Enrichment) {
 	en.Direction, en.Customer = s.direction(ctx, req, snap)
 	if idx := s.ruleIndex(); idx != nil && snap.ToUser != "" {
@@ -146,7 +147,7 @@ func (s *Server) spoofAlert(ev store.Event) {
 		Key:      "spoof:" + ev.Customer,
 		Severity: "critical",
 		Title:    fmt.Sprintf("Customer %s presented a caller id it does not own", ev.Customer),
-		Detail:   fmt.Sprintf("Outbound call from %s was rejected: the number is not in the customer's list. Review the account and the trunk it came from.", ev.From),
+		Detail:   fmt.Sprintf("Outbound call from %s was rejected: the number is not in the customer's list. Review the account and the trunk it came from.", firstNonEmpty(ev.From, "unknown")),
 		Data: map[string]any{
 			"kind": "outbound_spoof", "customer_id": ev.Customer, "calling_number": ev.From,
 			"customer_dids": dids, "source_ip": ev.SourceIP, "call_id": ev.CallID, "event_id": ev.ID,
@@ -302,7 +303,7 @@ func (s *Server) classifyClip(sample store.VoiceSample, ev store.Event, wav []by
 		}
 		s.Alerts.FireNow(ctx, alerts.Fired{
 			Key: "voice_scam:" + who, Severity: "critical",
-			Title:  fmt.Sprintf("Scam call detected: %s (%s)", sample.Category, ev.From),
+			Title:  fmt.Sprintf("Scam call detected: %s (%s)", sample.Category, firstNonEmpty(ev.From, "unknown")),
 			Detail: fmt.Sprintf("Score %.2f. %s", sample.Score, sample.Summary),
 			Data: map[string]any{
 				"kind": "voice_scam", "customer_id": ev.Customer, "calling_number": ev.From, "category": sample.Category,

@@ -178,3 +178,21 @@ func TestTranscriptSearchAndVoiceScamTag(t *testing.T) {
 		t.Fatalf("event %+v tags %d", ev, n)
 	}
 }
+
+func TestFleetActivityHasNoRowForHiddenCallers(t *testing.T) {
+	s, err := OpenSQLite(filepath.Join(t.TempDir(), "falcon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	for _, from := range []string{"+13125550188", "anonymous", "restricted", ""} {
+		if _, err := s.Insert(ctx, Event{Action: score.ActionAllow, From: from, To: "+14155550100", CallID: "hub-" + from}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.FleetActivity(ctx, time.Now().Add(-time.Hour), "", 0)
+	if err != nil || len(rows) != 1 || rows["+13125550188"].Calls != 1 {
+		t.Fatalf("rows %+v %v", rows, err)
+	}
+}

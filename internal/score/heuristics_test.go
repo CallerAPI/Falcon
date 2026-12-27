@@ -224,3 +224,16 @@ func passport(attest, orig string, iat int64) string {
 	})
 	return "eyJhbGciOiJFUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(payload) + ".c2ln"
 }
+
+func TestHiddenWords(t *testing.T) {
+	for _, word := range []string{"", "anonymous", "ANONYMOUS", "unavailable", "restricted", "unknown", "anonymous.invalid"} {
+		if !IsAnonymous(word) {
+			t.Errorf("%q is a caller", word)
+		}
+	}
+	for _, user := range []string{"+13125550188", "alice"} {
+		if IsAnonymous(user) {
+			t.Errorf("%q is hidden", user)
+		}
+	}
+}

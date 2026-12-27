@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/callerapi/falcon/internal/store"
@@ -138,23 +137,20 @@ func (s *Server) overview(ctx context.Context, rng string, from, to time.Time) (
 }
 
 // groupRecent keeps the newest stopped call per caller, so one dialer
-// does not fill the list. The events arrive newest first.
+// does not fill the list. Calls with no caller ID share one row. The events
+// arrive newest first.
 func groupRecent(events []store.Event) []RecentCall {
 	out := []RecentCall{}
 	byCaller := map[string]int{}
 	for _, ev := range events {
-		key := ev.From
-		if key == "" {
-			key = "#" + strconv.FormatInt(ev.ID, 10)
-		}
-		if i, ok := byCaller[key]; ok {
+		if i, ok := byCaller[ev.From]; ok {
 			out[i].Calls++
 			continue
 		}
 		if len(out) == recentRows {
 			continue
 		}
-		byCaller[key] = len(out)
+		byCaller[ev.From] = len(out)
 		code, why := headline(ev.Reasons)
 		out = append(out, RecentCall{
 			ID: ev.ID, At: ev.ReceivedAt, Action: string(ev.Action), Held: ev.Held, From: ev.From, To: ev.To,

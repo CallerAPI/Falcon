@@ -77,13 +77,13 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 		SDPZero:     strings.Contains(m.Body, "c=IN IP4 0.0.0.0") || strings.Contains(m.Body, "c=IN IP6 ::"),
 		SourceIP:    HostOnly(sourceIP),
 	}
-	s.FromUser, s.FromHost = uriUserHost(s.FromRaw)
+	s.FromUser, s.FromHost = callerUserHost(s.FromRaw)
 	s.ToUser, s.ToHost = uriUserHost(s.ToRaw)
 	if s.ToUser == "" {
 		s.ToUser, s.ToHost = uriUserHost(s.RequestURI)
 	}
-	s.PAIUser, _ = uriUserHost(m.Get("P-Asserted-Identity"))
-	s.RPIDUser, _ = uriUserHost(m.Get("Remote-Party-ID"))
+	s.PAIUser, _ = callerUserHost(m.Get("P-Asserted-Identity"))
+	s.RPIDUser, _ = callerUserHost(m.Get("Remote-Party-ID"))
 	s.BCIDAssertion = strings.TrimSpace(m.Get("X-BCID-Assertion"))
 	_, s.ContactHost = uriUserHost(s.Contact)
 	if s.ContactHost == "" {
@@ -113,17 +113,38 @@ func firstReceived(vias []string) string {
 }
 
 func uriUserHost(raw string) (user, host string) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	return splitUserHost(findURI(raw))
+}
+
+// callerUserHost reads a header that names the caller. A URI with a host and
+// no user part names nobody. FreeSWITCH and Cisco IOS send <sip:10.0.0.5> in
+// From when a call shows no caller ID.
+func callerUserHost(raw string) (user, host string) {
+	scheme, rest := findURI(raw)
+	if !strings.EqualFold(scheme, "tel") && !strings.Contains(rest, "@") && isHost(rest) {
 		return "", ""
 	}
-	if m := reAngleURI.FindStringSubmatch(raw); len(m) == 3 {
-		return splitUserHost(m[1], m[2])
-	}
-	if m := reBareURI.FindStringSubmatch(raw); len(m) == 3 {
-		return splitUserHost(m[1], m[2])
+	return splitUserHost(scheme, rest)
+}
+
+// findURI returns the scheme of the first URI in raw and the text behind it.
+func findURI(raw string) (scheme, rest string) {
+	for _, re := range []*regexp.Regexp{reAngleURI, reBareURI} {
+		if m := re.FindStringSubmatch(raw); len(m) == 3 {
+			return m[1], m[2]
+		}
 	}
 	return "", ""
+}
+
+// isHost tells an address or a domain from a number or a name that stands in
+// its place, as in <sip:+14155550100> and <sip:alice>.
+func isHost(s string) bool {
+	if i := strings.IndexAny(s, ";?"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.HasPrefix(s, "[") || net.ParseIP(hostOnly(s)) != nil ||
+		strings.ContainsAny(s, ".:") && strings.ContainsFunc(s, unicode.IsLetter)
 }
 
 func splitUserHost(scheme, rest string) (user, host string) {
@@ -191,7 +212,7 @@ func NormalizeE164(num string) string {
 				return r
 			}
 			return -1
-		}, num)
+		}, n)
 		return strings.ToLower(cleaned)
 	}
 	if strings.HasPrefix(out, "00") {

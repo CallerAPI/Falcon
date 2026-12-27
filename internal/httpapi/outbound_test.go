@@ -447,39 +447,73 @@ func TestHiddenCallerIDIsCheckedByItsAssertedNumber(t *testing.T) {
 	}
 }
 
-// Hidden callers share one word in From, so they do not count as one caller.
-// The same calls from one number are a dialer and get all five codes.
+// Hidden callers share one word in From, or send no user part at all, so they
+// do not count as one caller. The same calls from one number are a dialer and
+// get all five codes.
 func TestHiddenCallersAreNotOneCaller(t *testing.T) {
-	srv, _ := newTestServer(t)
-	if w := do(t, srv, http.MethodPost, "/v1/rules", map[string]any{"kind": "honeypot", "subject": "number", "value": "+1415555010*"}); w.Code != http.StatusCreated {
-		t.Fatalf("honeypot rule: %d %s", w.Code, w.Body.String())
+	const number = "<sip:+13125550188@10.0.0.5>;tag=1"
+	for _, path := range []string{"outbound", "inbound", "no asserted number", "no fleet"} {
+		t.Run(path, func(t *testing.T) {
+			srv, _ := newTestServer(t)
+			if w := do(t, srv, http.MethodPost, "/v1/rules", map[string]any{"kind": "honeypot", "subject": "number", "value": "+1415555010*"}); w.Code != http.StatusCreated {
+				t.Fatalf("honeypot rule: %d %s", w.Code, w.Body.String())
+			}
+			if path != "no fleet" {
+				srv.Fleet = fleet.NewCache(time.Hour)
+				srv.Fleet.Replace(map[string]store.Activity{"anonymous": {Calls: 40, DistinctCallees: 40}})
+			}
+			for _, from := range []string{number, "<sip:anonymous@10.0.0.5>;tag=1", `"Anonymous" <sip:10.0.0.5>;tag=1`} {
+				seen := map[string]bool{}
+				// 52 called numbers in a row, the first ten are trap numbers. One
+				// call in five is answered, for 4 seconds.
+				for i := 0; i < 52; i++ {
+					id := fmt.Sprintf("%s-%d", from, i)
+					body := outboundInvite("", fmt.Sprintf("+1415555%04d", 100+i), id)
+					headers := body["headers"].(map[string]string)
+					headers["From"] = from
+					if path == "inbound" {
+						body["direction"] = "inbound"
+					}
+					if path != "no asserted number" {
+						headers["P-Asserted-Identity"] = fmt.Sprintf("<sip:+1303555%04d@10.0.0.5>", 100+i)
+					}
+					for _, r := range screenJSON(t, srv, body).Reasons {
+						seen[r.Code] = true
+					}
+					if w := do(t, srv, http.MethodPost, "/v1/outcome", map[string]any{"call_id": id, "answered": i%5 == 0, "duration_s": 4}); w.Code != 200 {
+						t.Fatalf("outcome: %d %s", w.Code, w.Body.String())
+					}
+				}
+				if !seen["honeypot_target"] {
+					t.Errorf("%s: a call to a trap number has no honeypot_target", from)
+				}
+				for _, code := range []string{"caller_fanout", "sequential_dialing", "caller_low_asr", "caller_short_calls", "caller_hits_honeypots"} {
+					if seen[code] != (from == number) {
+						t.Errorf("%s: %s is %v", from, code, seen[code])
+					}
+				}
+			}
+		})
 	}
-	srv.Fleet = fleet.NewCache(time.Hour)
-	srv.Fleet.Replace(map[string]store.Activity{"anonymous": {Calls: 40, DistinctCallees: 40}})
-	const number = "+13125550188"
-	for _, from := range []string{number, "anonymous", "restricted"} {
-		seen := map[string]bool{}
-		// 52 called numbers in a row, the first ten are trap numbers. One
-		// call in five is answered, for 4 seconds.
-		for i := 0; i < 52; i++ {
-			id := fmt.Sprintf("%s-%d", from, i)
-			body := outboundInvite(from, fmt.Sprintf("+1415555%04d", 100+i), id)
-			body["headers"].(map[string]string)["P-Asserted-Identity"] = fmt.Sprintf("<sip:+1303555%04d@10.0.0.5>", 100+i)
-			for _, r := range screenJSON(t, srv, body).Reasons {
-				seen[r.Code] = true
-			}
-			if w := do(t, srv, http.MethodPost, "/v1/outcome", map[string]any{"call_id": id, "answered": i%5 == 0, "duration_s": 4}); w.Code != 200 {
-				t.Fatalf("outcome: %d %s", w.Code, w.Body.String())
-			}
-		}
-		if !seen["honeypot_target"] {
-			t.Errorf("%s: a call to a trap number has no honeypot_target", from)
-		}
-		for _, code := range []string{"caller_fanout", "sequential_dialing", "caller_low_asr", "caller_short_calls", "caller_hits_honeypots"} {
-			if seen[code] != (from == number) {
-				t.Errorf("%s: %s is %v", from, code, seen[code])
-			}
-		}
+}
+
+// Without a caller ID the reason and the alert say so.
+func TestNoCallerIDInTheSpoofAlert(t *testing.T) {
+	srv, _ := newTestServer(t)
+	hooks := withHook(t, srv)
+	if w := do(t, srv, http.MethodPut, "/v1/customers", map[string]any{"id": "acme", "dids": []string{"+13125550100"}}); w.Code != 200 {
+		t.Fatalf("customer: %d %s", w.Code, w.Body.String())
+	}
+	body := outboundInvite("", "+14155550100", "no-caller")
+	body["headers"].(map[string]string)["From"] = "<sip:10.0.0.5>;tag=1"
+	res := screenJSON(t, srv, body)
+	if last := res.Reasons[len(res.Reasons)-1]; last.Detail != "Customer acme presented no caller ID, which is not in its number list" {
+		t.Errorf("reason: %+v", last)
+	}
+	for deadline := time.Now().Add(5 * time.Second); hooks.len() == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	}
+	if got := fmt.Sprint(hooks.snapshot()); !strings.Contains(got, "Outbound call from unknown was rejected") {
+		t.Errorf("webhook: %s", got)
 	}
 }
 

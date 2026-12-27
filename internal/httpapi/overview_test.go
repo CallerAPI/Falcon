@@ -415,3 +415,46 @@ func TestDisplayTextSaysAbuseNotFraud(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A rule needs a number, so the Overview offers none for a hidden caller. A
+// recorded scam call is still named. Calls with no caller ID share one row.
+func TestOverviewOffersNoRuleForAHiddenCaller(t *testing.T) {
+	srv, db := newTestServer(t)
+	seedCalls(t, db)
+	ctx, now := context.Background(), time.Now().UTC()
+	for i := range 35 {
+		for _, from := range []string{"anonymous", ""} {
+			if _, err := db.Insert(ctx, store.Event{ReceivedAt: now, Action: score.ActionFlag, RiskScore: 55, From: from, To: fmt.Sprintf("+1415555%04d", i),
+				CallID: fmt.Sprintf("hidden-%s-%d", from, i), Reasons: []score.Reason{{Code: "anonymous_from_no_pai", Weight: 25}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := db.AddVoiceSample(ctx, store.VoiceSample{CallID: "hidden-anonymous-0", At: now, From: "anonymous", Category: "Tax Collection", Score: 0.95}); err != nil {
+		t.Fatal(err)
+	}
+	var ov Overview
+	_ = json.Unmarshal(do(t, srv, http.MethodGet, "/v1/overview?range=24h", nil).Body.Bytes(), &ov)
+	got := map[string]bool{}
+	for _, in := range ov.Insights {
+		got[in.Key] = in.Action != nil
+		if in.Action != nil && in.Action.Rule != nil {
+			if w := do(t, srv, http.MethodPost, "/v1/rules", in.Action.Rule); w.Code != http.StatusCreated {
+				t.Errorf("%s offers a rule that can not be saved: %s", in.Key, w.Body.String())
+			}
+		}
+	}
+	if offer, ok := got["voice:anonymous"]; !ok || offer {
+		t.Errorf("the scam call of a hidden caller: named %v, rule %v", ok, offer)
+	}
+	if _, ok := got["number:anonymous"]; ok || !got["number:+13125550188"] {
+		t.Errorf("insights %v", got)
+	}
+	calls := map[string]int{}
+	for _, r := range ov.Recent {
+		calls[r.From] += r.Calls
+	}
+	if len(ov.Recent) != 4 || calls[""] != 35 || calls["anonymous"] != 35 {
+		t.Errorf("recent %+v", ov.Recent)
+	}
+}

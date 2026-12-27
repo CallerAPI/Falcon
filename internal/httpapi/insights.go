@@ -188,7 +188,7 @@ func (s *Server) voiceInsights(ctx context.Context, from, to time.Time, denied f
 			Key: "voice:" + n, Severity: sevCritical,
 			Title:  fmt.Sprintf("Scam calls from %s", n),
 			Detail: fmt.Sprintf("%s %s like a scam: %s.", plural(count[n], "recorded call"), verb, category[n]),
-			Action: &InsightAction{Label: "Block number", Rule: &RuleSpec{Kind: "deny", Subject: "number", Value: n, Note: "scam calls recorded"}},
+			Action: blockNumber(n, "scam calls recorded"),
 			Link:   "#calls?recorded=1&q=" + url.QueryEscape(n), LinkText: "Listen",
 		})
 	}
@@ -254,7 +254,8 @@ func (s *Server) numberInsights(ctx context.Context, from, to time.Time, denied 
 		if shown == 3 {
 			return
 		}
-		if denied(lists.Number, row.Number) {
+		action := blockNumber(row.Number, "from the overview")
+		if action == nil || denied(lists.Number, row.Number) {
 			continue
 		}
 		why := numberWhy(row)
@@ -269,12 +270,21 @@ func (s *Server) numberInsights(ctx context.Context, from, to time.Time, denied 
 			Key: "number:" + row.Number, Severity: sevWarning,
 			Title:  fmt.Sprintf("Block %s", row.Number),
 			Detail: fmt.Sprintf("%s Falcon flagged %s and let %s through.", why, plural(row.Held, "call"), them),
-			Action: &InsightAction{Label: "Block number", Rule: &RuleSpec{Kind: "deny", Subject: "number", Value: row.Number, Note: "from the overview"}},
+			Action: action,
 			Link:   "#calls?q=" + url.QueryEscape(row.Number), LinkText: "See the calls",
 		}) {
 			shown++
 		}
 	}
+}
+
+// blockNumber offers a deny rule for a caller, or nil when no rule can hold it:
+// a hidden caller ID is a word such as anonymous, and a rule needs digits.
+func blockNumber(n, note string) *InsightAction {
+	if _, err := lists.Normalize(lists.Rule{Kind: lists.Deny, Subject: lists.Number, Value: n}); err != nil {
+		return nil
+	}
+	return &InsightAction{Label: "Block number", Rule: &RuleSpec{Kind: "deny", Subject: "number", Value: n, Note: note}}
 }
 
 // numberWhy is the behaviour that makes a number worth blocking, or "".

@@ -218,7 +218,7 @@ func (s *Server) liveAlert(ctx context.Context, sample store.VoiceSample, ev liv
 	}
 	s.Alerts.FireNow(ctx, alerts.Fired{
 		Key: "voice_scam:" + who, Severity: "critical",
-		Title:  fmt.Sprintf("Live scam call: %s (%s)", ev.Verdict.Category, sample.From),
+		Title:  fmt.Sprintf("Live scam call: %s (%s)", ev.Verdict.Category, firstNonEmpty(sample.From, "unknown")),
 		Detail: fmt.Sprintf("Score %.2f while the call is up. %s", ev.Verdict.Score, ev.Verdict.Summary),
 		Data: map[string]any{
 			"kind": "voice_scam", "live": true, "stage": ev.Type, "customer_id": sample.Customer, "calling_number": sample.From,

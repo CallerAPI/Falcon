@@ -398,6 +398,8 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 		presented := from
 		if IsAnonymous(from) && s.PAIUser != "" {
 			presented = "hidden caller ID " + s.PAIUser
+		} else if from == "" {
+			presented = "no caller ID"
 		}
 		add("caller_id_not_owned", "outbound", fmt.Sprintf("Customer %s presented %s, which is not in its number list", en.Customer.ID, presented), 100)
 		hardBlock = true

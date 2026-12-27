@@ -144,3 +144,37 @@ func TestEmptyRejected(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+// A URI with a host and no user part names no caller. The called side keeps
+// that text, because the telemetry redaction looks for it.
+func TestCallerWithoutAUserPart(t *testing.T) {
+	for uri, want := range map[string]string{
+		`"anonymous" <sip:10.0.0.5>;tag=1`:      "",
+		"<sip:142.250.180.14:5060>;tag=1":       "",
+		"<sip:[2001:470::5]>;tag=1":             "",
+		"<sips:gw1.carrier.example>;tag=1":      "",
+		"<sip:gw.carrier.example;isup-oli=0>":   "",
+		"<sip:localhost:5060>":                  "",
+		"sip:10.0.0.5;tag=1":                    "",
+		"<sip:+13125550188>;tag=1":              "+13125550188",
+		"<sip:+1.312.555.0188;user=phone>":      "+13125550188",
+		"<sip:+13125550188?Subject=a.b>":        "+13125550188",
+		"<tel:+13125550188;phone-context=a.b>":  "+13125550188",
+		"<tel:49.30.12.34>":                     "+49301234",
+		"<sip:alice>;tag=1":                     "alice",
+		"<sip:+13125550188@10.0.0.5>;tag=1":     "+13125550188",
+		"<sip:anonymous;phone-context=a.b@c.d>": "anonymous",
+	} {
+		m, err := Parse("INVITE sip:10.0.0.9 SIP/2.0\r\nFrom: " + uri + "\r\nTo: <sip:pbx.example>\r\nP-Asserted-Identity: " + uri + "\r\nRemote-Party-ID: " + uri + "\r\n\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := SnapshotFrom(m, "10.0.0.5")
+		if s.FromUser != want || s.PAIUser != want || s.RPIDUser != want {
+			t.Errorf("%s: From %q, asserted %q, party %q, want %q", uri, s.FromUser, s.PAIUser, s.RPIDUser, want)
+		}
+		if s.ToUser != "pbx.example" {
+			t.Errorf("%s: To %q", uri, s.ToUser)
+		}
+	}
+}

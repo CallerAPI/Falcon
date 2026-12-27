@@ -420,7 +420,7 @@
       this.renderKpis(this.data);
       if (msg.action !== "allow") {
         const list = (this.data.recent || []).slice();
-        const i = msg.from ? list.findIndex((x) => x.from === msg.from) : -1;
+        const i = list.findIndex((x) => x.from === msg.from);
         const calls = i >= 0 ? (list[i].calls || 1) + 1 : 1;
         if (i >= 0) list.splice(i, 1);
         const top = headlineCode(msg.reasons);
@@ -601,11 +601,10 @@
       const fasOn = state.status && state.status.fas && state.status.fas.mode === "enforce";
       const fasActs = media && media.fas ? (fasOn ? "" : '<button type="button" class="btn primary sm" data-fas="enforce">Hold false answers</button>') + '<a class="btn sm" href="#threats?tab=vendors">Compare vendors</a>' : "";
       html += '<div class="section"><h3>Act on it</h3><div class="actions" id="dwActs">' + fasActs +
-        (ev.from ? '<button type="button" class="btn danger sm" data-rule="deny|number|' + esc(ev.from) + '">Block ' + esc(ev.from) + '</button><button type="button" class="btn sm" data-rule="allow|number|' + esc(ev.from) + '">Allow this number</button>' : "") +
+        (/\d/.test(ev.from) ? '<button type="button" class="btn danger sm" data-rule="deny|number|' + esc(ev.from) + '">Block ' + esc(ev.from) + '</button><button type="button" class="btn sm" data-rule="allow|number|' + esc(ev.from) + '">Allow this number</button>' : "") +
         (ev.source_ip ? '<button type="button" class="btn sm" data-rule="deny|ip|' + esc(ev.source_ip) + '">Block address ' + esc(ev.source_ip) + "</button>" : "") +
         (ev.signer_spc ? '<button type="button" class="btn sm" data-rule="deny|spc|' + esc(ev.signer_spc) + '">Block signer ' + esc(ev.signer_spc) + "</button>" : "") +
-        '<a class="btn ghost sm" href="#calls?q=' + encodeURIComponent(ev.from || "") + '">All calls from this number</a>' +
-        (ev.from ? '<a class="btn ghost sm" href="' + esc(withToken("/v1/traceback.zip?number=" + encodeURIComponent(ev.from) + "&range=7d")) + '">Traceback pack</a>' : "") + "</div></div>";
+        (ev.from ? '<a class="btn ghost sm" href="#calls?q=' + encodeURIComponent(ev.from) + '">All calls from this number</a><a class="btn ghost sm" href="' + esc(withToken("/v1/traceback.zip?number=" + encodeURIComponent(ev.from) + "&range=7d")) + '">Traceback pack</a>' : "") + "</div></div>";
       html += this.technical(ev);
       $("#drawerBody").innerHTML = html;
       $("#dwActs").onclick = async (e) => {
@@ -758,7 +757,7 @@
         const rows = (d.data || []).map((r) => '<tr><td class="mono">' + esc(r.number) + "</td><td>" + esc((r.reasons || []).slice(0, 2).map((x) => plain(x.code)).join(", ") || "High score") +
           '</td><td class="right num">' + fmtN(r.calls) + '</td><td class="right num" style="color:' + (r.held ? "#fcd34d" : "inherit") + '">' + fmtN(r.held) + '</td><td class="right num">' + fmtN(r.destinations) + '</td><td class="muted small">' + esc(ago(r.last_seen)) +
           '</td><td class="acts"><a class="btn sm" href="#calls?q=' + encodeURIComponent(r.number) + '">Calls</a>' +
-          (r.calls > r.reject ? '<button type="button" class="btn danger sm" data-rule="deny|number|' + esc(r.number) + '">Block</button>' : '<span class="muted small">Already blocked</span>') + "</td></tr>");
+          (r.calls === r.reject ? '<span class="muted small">Already blocked</span>' : /\d/.test(r.number) ? '<button type="button" class="btn danger sm" data-rule="deny|number|' + esc(r.number) + '">Block</button>' : "") + "</td></tr>");
         return '<p class="muted small" style="margin:0">Calling numbers that stand out in ' + esc(rangeWords(state.range)) + ". Flagged calls got through, so numbers with the most flagged calls come first.</p>" +
           this.table([["Number"], ["Why"], ["Calls", 1], ["Flagged", 1], ["People reached", 1], ["Last seen"], [""]], rows, "<strong>No number stands out</strong>Calls look ordinary in this window.");
       });
