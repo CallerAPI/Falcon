@@ -78,20 +78,23 @@ dockers:
       - --label=org.opencontainers.image.revision={{ .FullCommit }}
       - --label=org.opencontainers.image.licenses=Apache-2.0
 
+# GoReleaser pushes every manifest before it signs one, so :latest is not here.
+# release.yml moves it after the signatures are verified.
 docker_manifests:
   - name_template: "ghcr.io/callerapi/falcon:{{ .Version }}"
     image_templates:
       - "ghcr.io/callerapi/falcon:{{ .Version }}-amd64"
       - "ghcr.io/callerapi/falcon:{{ .Version }}-arm64"
-  - name_template: "ghcr.io/callerapi/falcon:latest"
-    image_templates:
-      - "ghcr.io/callerapi/falcon:{{ .Version }}-amd64"
-      - "ghcr.io/callerapi/falcon:{{ .Version }}-arm64"
 
+# With the digest, cosign also signs an image the registry does not know yet.
+# The loop is for any other failed call. GoReleaser replaces every $ in args, so
+# the loop has no variable of its own.
 docker_signs:
-  - cmd: cosign
+  - cmd: sh
     artifacts: manifests
-    args: [sign, --yes, "${artifact}"]
+    args:
+      - -c
+      - for try in 1 2 3 4 5; do cosign sign --yes ${artifact}@${digest} && exit 0; sleep 10; done; exit 1
 
 changelog:
   use: github

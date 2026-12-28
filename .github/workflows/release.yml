@@ -25,8 +25,9 @@ jobs:
       - run: go test ./...
       # A push to main cuts the next patch tag, then this same job publishes
       # it. The tag push uses the workflow token, which does not start a
-      # second run. A failed publish deletes the tag so the next push retries.
-      # A failed verification keeps the tag.
+      # second run. A failed publish deletes the tag, so a rerun or the next
+      # push tries again. A failed verification keeps the tag. :latest moves
+      # last, so after a failure it is still the release before.
       - name: Tag the next patch
         id: ver
         if: github.ref == 'refs/heads/main'
@@ -111,13 +112,30 @@ jobs:
             --certificate-identity "$IDENTITY" \
             --certificate-oidc-issuer "$ISSUER" checksums.txt
           sha256sum -c checksums.txt --ignore-missing
-          cosign verify "ghcr.io/callerapi/falcon@${digest}" \
-            --certificate-identity "$IDENTITY" \
-            --certificate-oidc-issuer "$ISSUER" > /dev/null
-      # The release and :latest are already public at this point. Someone
-      # must repoint :latest by hand.
-      - name: Open an issue if verification failed
-        if: failure() && steps.verify.outcome == 'failure'
+          echo "image=ghcr.io/callerapi/falcon@${digest}" >> "$GITHUB_OUTPUT"
+          # The registry can answer late for a signature it got a moment ago.
+          for try in 1 2 3 4 5; do
+            cosign verify "ghcr.io/callerapi/falcon@${digest}" \
+              --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer "$ISSUER" > /dev/null && exit 0
+            sleep 10
+          done
+          exit 1
+      # Copies the index as it is, so the digest and its signature stay valid.
+      - name: Move :latest to the verified image
+        if: steps.verify.outcome == 'success'
+        env:
+          IMAGE: ${{ steps.verify.outputs.image }}
+        run: |
+          for try in 1 2 3 4 5; do
+            docker buildx imagetools create -t ghcr.io/callerapi/falcon:latest "$IMAGE" && exit 0
+            sleep 10
+          done
+          exit 1
+      # The release is already public at this point, and a rerun skips it.
+      # Someone must check it and move :latest by hand.
+      - name: Open an issue if verification or :latest failed
+        if: failure() && steps.verify.outcome != 'skipped'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -125,8 +143,8 @@ jobs:
         run: |
           set -euo pipefail
           gh issue create \
-            --title "release ${TAG}: signature verification failed, check :latest" \
-            --body "The verify step failed for ${TAG}. Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Repoint ghcr.io/callerapi/falcon:latest to the last verified release."
+            --title "release ${TAG}: signature verification or :latest failed" \
+            --body "${TAG} is public, but its signatures did not verify or :latest did not move to it. ghcr.io/callerapi/falcon:latest should still be the release before. Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
       # A failed verification must never delete, move, or repoint a tag or a
       # release. The only actions are the issue above and the failed job.
       # This step runs only when the job failed before the verify step ran.
