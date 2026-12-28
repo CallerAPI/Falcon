@@ -268,6 +268,12 @@ Fixed
   changed before the switch asked Falcon, looks the same as such a copy. It
   now gets the 10 points of `shaken_unverifiable`. Before, it got none. A
   missing country code or a tech prefix makes no difference.
+- A caller ID with ten digits matches a signature for the same number with a 1
+  in front. Before, such a call failed the check and the default profile
+  rejected it. Ten digits in `From` and eleven in `P-Asserted-Identity` or
+  `Remote-Party-ID`, or the other way round, are no mismatch any more. Your
+  rules and the spam list find such a caller too. With a plus, ten digits are a
+  number abroad and still do not match.
 - A hidden caller ID with a parameter, such as `<sip:anonymous;x=y@host>`, is
   read as hidden.
 - The dashboard offers no block or allow rule for a caller without a digit,

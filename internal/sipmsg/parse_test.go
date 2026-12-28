@@ -214,3 +214,59 @@ func TestCallerWithoutAUserPart(t *testing.T) {
 		}
 	}
 }
+
+// Only ten plain digits get a 1, and only when the call has the number with it.
+// Every other spelling of a number abroad stays what it is.
+func TestCallersTenDigits(t *testing.T) {
+	const full = "+13125550188"
+	for header, short := range map[string]bool{
+		"<sip:3125550188@ex>;tag=1":                              true,
+		"sip:3125550188@ex;tag=1":                                true,
+		"<sip:3125550188>":                                       true,
+		"<tel:3125550188;cpc=ordinary>":                          true,
+		`"Bob" <sip:3125550188;verstat=No-TN-Validation@ex;x=y>`: true,
+		"<sip:+3125550188@ex>":                                   false,
+		"<sip:003125550188@ex>":                                  false,
+		"<sip:0113125550188@ex>":                                 false,
+		"<sip:(+31)25550188@ex>":                                 false,
+		"<sip:(00)3125550188@ex>":                                false,
+		"<sip:%2B3125550188@ex>":                                 false,
+		"<sip:3125550188:x@ex>":                                  false,
+		"<sip:31255501880@ex>":                                   false,
+		"<sip:3125550199@ex>":                                    false,
+		"<tel:3125550188;phone-context=+44>":                     false,
+		"<sip:3125550188;Phone-Context=+44@ex;user=phone>":       false,
+		"<sip:anonymous@ex>":                                     false,
+	} {
+		m, err := Parse("INVITE sip:x@ex SIP/2.0\r\nFrom: " + header + "\r\nP-Asserted-Identity: " + header + "\r\nRemote-Party-ID: " + header + "\r\n\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := SnapshotFrom(m, "10.0.0.5")
+		if from, asserted, party := s.Callers(); from != s.FromUser || asserted != s.FromUser || party != s.FromUser {
+			t.Errorf("%s without the full number: %q, %q, %q", header, from, asserted, party)
+		}
+		want := s.FromUser
+		if short {
+			want = full
+		}
+		s.Identity.OrigTN = full
+		if from, asserted, party := s.Callers(); from != want || asserted != want || party != want {
+			t.Errorf("%s: %q, %q, %q, want %q", header, from, asserted, party, want)
+		}
+	}
+
+	// A signature can name the ten digits as they are, for example +47 22345678.
+	norway := Snapshot{FromRaw: "<sip:4722345678@ex>", FromUser: "+4722345678", PAIUser: "+14722345678", Identity: Identity{OrigTN: "+4722345678"}}
+	if from, _, _ := norway.Callers(); from != norway.FromUser {
+		t.Errorf("signed as sent: %q", from)
+	}
+
+	// No area code or exchange starts with 0 or 1.
+	for _, ten := range []string{"0199001234", "1199001234", "3120550188", "3121550188"} {
+		s := Snapshot{FromRaw: "<sip:" + ten + "@ex>", FromUser: "+" + ten, Identity: Identity{OrigTN: "+1" + ten}}
+		if from, _, _ := s.Callers(); from != s.FromUser {
+			t.Errorf("%s: %q", ten, from)
+		}
+	}
+}

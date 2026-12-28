@@ -15,6 +15,8 @@ var (
 	reBareURI  = regexp.MustCompile(`(?i)(sips?|tel):([^;>\s]+)`)
 	reViaHop   = regexp.MustCompile(`(?i)SIP/2\.0/`)
 	reReceived = regexp.MustCompile(`(?i)[;,\s]received=([0-9a-f:.]+)`)
+	// The user part as a North American switch sends it without the 1.
+	reTenDigits = regexp.MustCompile(`^([2-9]\d\d[2-9]\d{6})(?:[;@]|$)`)
 )
 
 // Identity is the decoded STIR/SHAKEN PASSporT payload, without cert verify.
@@ -38,7 +40,9 @@ type Snapshot struct {
 	ToRaw       string
 	ToUser      string
 	ToHost      string
+	PAIRaw      string
 	PAIUser     string
+	RPIDRaw     string
 	RPIDUser    string
 	Contact     string
 	ContactHost string
@@ -65,6 +69,8 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 		RequestURI:  m.RequestURI,
 		FromRaw:     m.Get("From"),
 		ToRaw:       m.Get("To"),
+		PAIRaw:      m.Get("P-Asserted-Identity"),
+		RPIDRaw:     m.Get("Remote-Party-ID"),
 		Contact:     m.Get("Contact"),
 		CallID:      m.Get("Call-ID"),
 		UserAgent:   m.Get("User-Agent"),
@@ -82,8 +88,8 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 	if s.ToUser == "" {
 		s.ToUser, s.ToHost = uriUserHost(s.RequestURI)
 	}
-	s.PAIUser, _ = callerUserHost(m.Get("P-Asserted-Identity"))
-	s.RPIDUser, _ = callerUserHost(m.Get("Remote-Party-ID"))
+	s.PAIUser, _ = callerUserHost(s.PAIRaw)
+	s.RPIDUser, _ = callerUserHost(s.RPIDRaw)
 	s.BCIDAssertion = strings.TrimSpace(m.Get("X-BCID-Assertion"))
 	_, s.ContactHost = uriUserHost(s.Contact)
 	if s.ContactHost == "" {
@@ -136,6 +142,28 @@ func (s Snapshot) FromAsSent() string {
 		return s.FromUser
 	}
 	return strings.TrimPrefix(s.FromUser, "+")
+}
+
+// Callers returns the numbers of From, P-Asserted-Identity and Remote-Party-ID
+// to compare with each other and with the signed one. North American switches
+// often leave out the 1. Ten digits get it back when the signature or another
+// of these headers has it, unless the signature names them as they are. Written
+// in any other way, such as with a plus, the same ten digits are a number
+// abroad and stay one.
+func (s Snapshot) Callers() (from, asserted, party string) {
+	full := func(raw, user string) string {
+		_, uri := findURI(raw)
+		m := reTenDigits.FindStringSubmatch(uri)
+		if m == nil || user == s.Identity.OrigTN || strings.Contains(strings.ToLower(raw), "phone-context") {
+			return user
+		}
+		switch n := "+1" + m[1]; n {
+		case s.Identity.OrigTN, s.FromUser, s.PAIUser, s.RPIDUser:
+			return n
+		}
+		return user
+	}
+	return full(s.FromRaw, s.FromUser), full(s.PAIRaw, s.PAIUser), full(s.RPIDRaw, s.RPIDUser)
 }
 
 // Called is the number the call goes to. That is the Request-URI, because a

@@ -7,12 +7,14 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/callerapi/falcon/internal/config"
 	"github.com/callerapi/falcon/internal/fingerprint"
+	"github.com/callerapi/falcon/internal/lists"
 	"github.com/callerapi/falcon/internal/score"
 	"github.com/callerapi/falcon/internal/shaken"
 	"github.com/callerapi/falcon/internal/sipmsg"
@@ -247,10 +249,11 @@ func (s *Server) enrich(ctx context.Context, snap sipmsg.Snapshot) (score.Enrich
 		FirewallURL: s.Cfg.UpsellFirewallURL,
 	}
 	var verification *shaken.Result
+	caller, asserted, _ := snap.Callers()
 	if s.Verifier != nil && snap.Identity.Raw != "" {
-		from := snap.PAIUser
+		from := asserted
 		if score.IsAnonymous(from) {
-			from = snap.FromUser
+			from = caller
 		}
 		if score.IsAnonymous(from) {
 			from = ""
@@ -271,8 +274,11 @@ func (s *Server) enrich(ctx context.Context, snap sipmsg.Snapshot) (score.Enrich
 		spc = en.Shaken.SignerSPC
 	}
 	if idx := s.ruleIndex(); idx != nil {
-		if hit, ok := idx.Match(snap.FromUser, snap.SourceIP, spc); ok {
-			en.List = &score.ListHit{Kind: string(hit.Kind), Subject: string(hit.Subject), Value: hit.Value, Note: hit.Note, RuleID: hit.ID}
+		// A rule can hold ten digits as the switch sent them, or with their 1.
+		for _, number := range slices.Compact([]string{snap.FromUser, caller}) {
+			if hit, ok := idx.Match(number, snap.SourceIP, spc); ok && (en.List == nil || hit.Kind == lists.Deny) {
+				en.List = &score.ListHit{Kind: string(hit.Kind), Subject: string(hit.Subject), Value: hit.Value, Note: hit.Note, RuleID: hit.ID}
+			}
 		}
 	}
 	if s.IPIntel != nil && snap.SourceIP != "" {
@@ -281,7 +287,10 @@ func (s *Server) enrich(ctx context.Context, snap sipmsg.Snapshot) (score.Enrich
 		}
 	}
 	if s.Feed != nil && s.Cfg.FeedEnabled() {
-		en.FeedHit = s.Feed.Contains(snap.FromUser)
+		// Any caller can claim the 1 in a header. Only a valid signature for
+		// the number with the 1 clears the ten digits as sent.
+		proven := en.Shaken != nil && en.Shaken.Verstat == shaken.VerstatPassed && caller == snap.Identity.OrigTN
+		en.FeedHit = s.Feed.Contains(caller) || !proven && s.Feed.Contains(snap.FromUser)
 	}
 	if s.Live != nil && s.Cfg.FirewallEnabled() && snap.FromUser != "" {
 		fctx, fcancel := context.WithTimeout(ctx, 1500*time.Millisecond)

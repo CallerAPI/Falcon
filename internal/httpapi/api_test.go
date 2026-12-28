@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/callerapi/falcon/internal/config"
+	"github.com/callerapi/falcon/internal/feed"
 	"github.com/callerapi/falcon/internal/score"
 	"github.com/callerapi/falcon/internal/shaken"
 	"github.com/callerapi/falcon/internal/share"
@@ -466,6 +467,114 @@ func TestSignatureCopiedToAnotherCalledNumber(t *testing.T) {
 			hasReason(res, "shaken_unverifiable") != (tc.want == shaken.VerstatNone) {
 			t.Errorf("Request-URI %s, To %s: %s, %s, reasons %+v", tc.uri, tc.to, res.Signals.Verstat, res.Action, res.Reasons)
 		}
+	}
+}
+
+// A North American switch often shows ten digits for a number that is signed
+// with its 1. With a plus or a 00 the same ten digits are a number abroad.
+func TestCallerWithTenDigits(t *testing.T) {
+	x5u, trust, leafKey := testSigner(t, "8181", "Gateway Eight LLC")
+	srv, _ := newTestServer(t)
+	srv.Verifier = testVerifier(trust)
+	signed := testIdentity(x5u, leafKey, "A")
+
+	const full, ten, abroad, other = "sip:+14155550100@ex", "sip:4155550100@ex", "sip:+4155550100@ex", "sip:4155550199@ex"
+	const passed, failed = shaken.VerstatPassed, shaken.VerstatFailed
+	for _, tc := range []struct{ identity, from, pai, rpid, want, reasons string }{
+		{signed, ten, "", "", passed, ""},
+		{signed, "tel:4155550100", "", "", passed, ""},
+		{signed, full, ten, "", passed, ""},
+		{signed, ten, full, "", passed, ""},
+		{signed, ten, ten, ten, passed, ""},
+		{signed, "sip:anonymous@ex", ten, "", passed, ""},
+		{signed, full, "", ten, passed, ""},
+		{signed, ten, "", full, passed, ""},
+		{"", ten, full, "", "", "missing_identity"},
+		{"", ten, "", full, "", "missing_identity"},
+		{"", full, ten, ten, "", "missing_identity"},
+
+		{signed, other, "", "", failed, "shaken_orig_mismatch,shaken_verify_failed"},
+		{signed, abroad, "", "", failed, "shaken_orig_mismatch,shaken_verify_failed"},
+		{signed, "sip:004155550100@ex", "", "", failed, "shaken_orig_mismatch,shaken_verify_failed"},
+		{signed, "tel:4155550100;phone-context=+44", "", "", failed, "shaken_orig_mismatch,shaken_verify_failed"},
+		{signed, full, other, "", failed, "from_pai_mismatch,privacy_id_spoof,shaken_verify_failed"},
+		{signed, ten, abroad, "", failed, "from_pai_mismatch,privacy_id_spoof,shaken_verify_failed"},
+		{signed, abroad, ten, "", passed, "from_pai_mismatch,privacy_id_spoof,shaken_orig_mismatch"},
+		{signed, other, ten, "", passed, "from_pai_mismatch,privacy_id_spoof,shaken_orig_mismatch"},
+		{"", other, full, full, "", "from_pai_mismatch,from_rpid_mismatch,privacy_id_spoof,missing_identity"},
+		{"", ten, abroad, "", "", "missing_identity"},
+	} {
+		headers := "Privacy: id\r\n"
+		for name, value := range map[string]string{"Identity": tc.identity, "P-Asserted-Identity": tc.pai, "Remote-Party-ID": tc.rpid} {
+			if value != "" && name != "Identity" {
+				value = "<" + value + ">"
+			}
+			if value != "" {
+				headers += name + ": " + value + "\r\n"
+			}
+		}
+		raw := strings.Replace(cleanInvite("CALLER", "Acme-SBC/1.0"), "sip:CALLER@ex", tc.from, 1)
+		res := screen(t, srv, "198.51.100.20", strings.Replace(raw, "Max-Forwards:", headers+"Max-Forwards:", 1))
+		if got := res.Headers["X-Falcon-Reasons"]; res.Signals.Verstat != tc.want || got != tc.reasons {
+			t.Errorf("From %s, asserted %q, party %q: %s, %s, want %s, %s", tc.from, tc.pai, tc.rpid, res.Signals.Verstat, got, tc.want, tc.reasons)
+		}
+	}
+}
+
+// The spam list holds full numbers, and a rule can hold either form. Both find a
+// caller with ten digits when its signature or another header has the 1.
+func TestListsFindACallerWithTenDigits(t *testing.T) {
+	x5u, trust, leafKey := testSigner(t, "8181", "Gateway Eight LLC")
+	signed := "Identity: " + testIdentity(x5u, leafKey, "A") + "\r\n"
+	const full, asSent = "+1" + "4155550100", "+" + "4155550100"
+	const asserted = "P-Asserted-Identity: <sip:" + full + "@ex>\r\n"
+	const claimed = "Remote-Party-ID: <sip:" + full + "@ex>\r\n"
+	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	forged := "Identity: " + testIdentity(x5u, otherKey, "A") + "\r\n"
+	for _, tc := range []struct{ deny, allow, spam, headers, want string }{
+		{full, "", "", signed, "denylist_number"},
+		{full, "", "", asserted, "missing_identity,denylist_number"},
+		{asSent, "", "", signed, "denylist_number"},
+		{full, asSent, "", signed, "denylist_number"},
+		{asSent, full, "", signed, "denylist_number"},
+		{"", full, "", signed, "allowlist_number"},
+		{"", "", full, signed, "spam_feed_hit"},
+		{"", "", full, asserted, "missing_identity,spam_feed_hit"},
+		// The same ten digits with a plus are another number. Only a valid
+		// signature proves that it is not the caller. Any caller can add a header.
+		{"", "", asSent, signed, ""},
+		{"", "", asSent, asserted, "missing_identity,spam_feed_hit"},
+		{"", "", asSent, claimed, "missing_identity,spam_feed_hit"},
+		{"", "", asSent, forged, "shaken_verify_failed,spam_feed_hit"},
+		// Nothing says that these ten digits have a 1.
+		{full, "", full, "", "missing_identity"},
+	} {
+		srv, _ := newTestServer(t)
+		srv.Verifier = testVerifier(trust)
+		srv.Feed, srv.Cfg.SpamFeed, srv.Cfg.CallerAPIKey = &feed.Spam{}, true, "key"
+		srv.Feed.LoadNumbers([]string{tc.spam})
+		for kind, value := range map[string]string{"deny": tc.deny, "allow": tc.allow} {
+			if value != "" {
+				if w := do(t, srv, http.MethodPost, "/v1/rules", map[string]string{"kind": kind, "subject": "number", "value": value}); w.Code != http.StatusCreated {
+					t.Fatalf("%s %s: %d", kind, value, w.Code)
+				}
+			}
+		}
+		raw := strings.Replace(cleanInvite("4155550100", "Acme-SBC/1.0"), "Max-Forwards:", tc.headers+"Max-Forwards:", 1)
+		if got := screen(t, srv, "198.51.100.20", raw).Headers["X-Falcon-Reasons"]; got != tc.want {
+			t.Errorf("deny %q, allow %q, spam %q, signed %t: %s, want %s", tc.deny, tc.allow, tc.spam, tc.headers == signed, got, tc.want)
+		}
+	}
+
+	// A valid signature for the asserted number says nothing about From.
+	srv, _ := newTestServer(t)
+	srv.Verifier = testVerifier(trust)
+	srv.Feed, srv.Cfg.SpamFeed, srv.Cfg.CallerAPIKey = &feed.Spam{}, true, "key"
+	srv.Feed.LoadNumbers([]string{"+" + "4155550199"})
+	headers := signed + asserted + "Remote-Party-ID: <sip:+1" + "4155550199@ex>\r\n"
+	raw := strings.Replace(cleanInvite("4155550199", "Acme-SBC/1.0"), "Max-Forwards:", headers+"Max-Forwards:", 1)
+	if res := screen(t, srv, "198.51.100.20", raw); res.Signals.Verstat != shaken.VerstatPassed || !hasReason(res, "spam_feed_hit") {
+		t.Errorf("listed caller with the signature of another number: %s, %+v", res.Signals.Verstat, res.Reasons)
 	}
 }
 

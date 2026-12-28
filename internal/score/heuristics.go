@@ -221,6 +221,7 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 	}
 
 	from := s.FromUser
+	caller, asserted, party := s.Callers()
 	to := s.ToUser
 	ua := strings.ToLower(s.UserAgent)
 
@@ -247,13 +248,13 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 		add("anonymous_from_no_pai", "identity", "Anonymous From without P-Asserted-Identity", 25)
 	}
 	// A hidden caller ID names no number, so it does not contradict one.
-	if !IsAnonymous(from) && numbersDiffer(from, s.PAIUser) {
+	if !IsAnonymous(from) && numbersDiffer(caller, asserted) {
 		add("from_pai_mismatch", "identity", "From user does not match P-Asserted-Identity", 35)
 	}
-	if !IsAnonymous(from) && numbersDiffer(from, s.RPIDUser) {
+	if !IsAnonymous(from) && numbersDiffer(caller, party) {
 		add("from_rpid_mismatch", "identity", "From user does not match Remote-Party-ID", 20)
 	}
-	if hasPrivacyID(s.Privacy) && !IsAnonymous(from) && s.PAIUser != "" && numbersDiffer(from, s.PAIUser) {
+	if hasPrivacyID(s.Privacy) && !IsAnonymous(from) && s.PAIUser != "" && numbersDiffer(caller, asserted) {
 		add("privacy_id_spoof", "identity", "Privacy id with a From that does not match PAI", 25)
 	}
 
@@ -270,7 +271,7 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 		case "B":
 			add("shaken_attest_b", "shaken", "STIR/SHAKEN attestation B (partial)", 8)
 		}
-		if s.Identity.OrigTN != "" && numeric(from) && numbersDiffer(from, s.Identity.OrigTN) {
+		if s.Identity.OrigTN != "" && numeric(from) && numbersDiffer(caller, s.Identity.OrigTN) {
 			add("shaken_orig_mismatch", "shaken", "PASSporT orig tn does not match From", 40)
 		}
 		if s.Identity.IAT > 0 {

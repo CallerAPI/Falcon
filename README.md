@@ -958,6 +958,13 @@ from another call, and so does a toll-free number that was changed to its
 routing number. Such a call does not fail. It gets `No-TN-Validation` and 10
 points. If your switch changes the called number, let it ask Falcon first.
 
+Falcon compares the signed calling number with `P-Asserted-Identity`, or with
+`From` when that header is missing or hides the number. Ten digits also match
+the signed number with a 1 in front, because North American switches often leave
+out the 1. With a plus, ten digits are a number abroad and do not match. A
+national number of another country does not match either, so send the country
+code.
+
 The switch never waits on a cold cache. A fetch that misses the per-call
 budget (`FALCON_SHAKEN_BUDGET`, default 400 ms) returns `No-TN-Validation`
 and warms the cache for the next call. Chains are cached for an hour.
