@@ -100,6 +100,10 @@ Changed
 
 Fixed
 
+- Live reputation keeps the plus of a caller ID with ten digits. Before, Falcon
+  took it off, so such a number from abroad looked the same as a North American
+  number without the 1. A trunk that puts a plus in front of ten national
+  digits is now read as abroad: send the country code, or no plus.
 - Number check: a file has two minutes to reach Falcon, and two minutes to go
   on to CallerAPI. Before, each step was cut after 30 seconds, so a big file
   on a slow line did not arrive.

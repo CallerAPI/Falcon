@@ -201,14 +201,21 @@ func (l *Live) Enabled() bool {
 	return l != nil && l.APIKey != "" && l.BaseURL != ""
 }
 
+// Lookup keeps the plus of ten digits, because without it they can be a number
+// in two countries. Any other length goes as digits. CallerAPI reads the
+// country code from them, also behind the extra 0 of +44 (0)20 7946 0100.
 func (l *Live) Lookup(ctx context.Context, phone string) (Lookup, error) {
 	var out Lookup
 	if !l.Enabled() || phone == "" {
 		return out, nil
 	}
+	plus := strings.HasPrefix(strings.TrimSpace(phone), "+")
 	phone = strings.TrimPrefix(normalize(phone), "+")
 	if phone == "" {
 		return out, nil
+	}
+	if plus && len(phone) == 10 {
+		phone = "%2B" + phone
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(l.BaseURL, "/")+"/api/lookup/"+phone, nil)
 	if err != nil {

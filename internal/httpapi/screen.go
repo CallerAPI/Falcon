@@ -282,7 +282,7 @@ func (s *Server) enrich(ctx context.Context, snap sipmsg.Snapshot) (score.Enrich
 	}
 	if s.Live != nil && s.Cfg.FirewallEnabled() && snap.FromUser != "" {
 		fctx, fcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		if lu, err := s.Live.Lookup(fctx, snap.FromUser); err == nil {
+		if lu, err := s.Live.Lookup(fctx, snap.FromAsSent()); err == nil {
 			en.FirewallSpam = lu.IsSpam || lu.SpamScore >= 70
 		}
 		fcancel()

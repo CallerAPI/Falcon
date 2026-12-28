@@ -127,6 +127,17 @@ func callerUserHost(raw string) (user, host string) {
 	return splitUserHost(scheme, rest)
 }
 
+// FromAsSent is FromUser without the plus that NormalizeE164 puts in front of
+// 8 to 15 digits. The plus stays when the switch sent one, or a 00.
+func (s Snapshot) FromAsSent() string {
+	_, user := findURI(s.FromRaw)
+	user = strings.TrimSpace(user)
+	if strings.HasPrefix(user, "+") || strings.HasPrefix(user, "00") {
+		return s.FromUser
+	}
+	return strings.TrimPrefix(s.FromUser, "+")
+}
+
 // findURI returns the scheme of the first URI in raw and the text behind it.
 func findURI(raw string) (scheme, rest string) {
 	for _, re := range []*regexp.Regexp{reAngleURI, reBareURI} {
