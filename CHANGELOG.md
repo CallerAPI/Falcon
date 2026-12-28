@@ -285,6 +285,11 @@ Fixed
   `Remote-Party-ID`, or the other way round, are no mismatch any more. Your
   rules and the spam list find such a caller too. With a plus, ten digits are a
   number abroad and still do not match.
+- A listed Mexican caller is found on the spam list when the switch sends the
+  old form, with a 1 between 52 and the ten digits. The list holds the number
+  without that 1. Before, such a call passed `FALCON_SPAM_FEED`, and
+  `POST /v1/calls` and `falcon cdr -spam-list` did not count it as listed.
+  Falcon still shows and stores the number as sent.
 - A hidden caller ID with a parameter, such as `<sip:anonymous;x=y@host>`, is
   read as hidden.
 - Falcon reads the caller from `From`, `P-Asserted-Identity` and

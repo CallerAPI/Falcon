@@ -126,6 +126,24 @@ func TestListsKnowTenDigits(t *testing.T) {
 	}
 }
 
+// The feed holds a Mexican mobile without the 1 after 52. The call keeps the
+// number as the switch sent it.
+func TestFeedFindsAnOldMexicanMobile(t *testing.T) {
+	const old = "+521" + "5512345678"
+	srv, db := newTestServer(t)
+	srv.Feed, srv.Cfg.SpamFeed, srv.Cfg.CallerAPIKey = &feed.Spam{}, true, "key"
+	srv.Feed.LoadNumbers([]string{"+52" + "5512345678"})
+	if res := screen(t, srv, "198.51.100.20", cleanInvite(old, "Acme-SBC/1.0")); res.Action != "reject" || !hasReason(res, "spam_feed_hit") {
+		t.Errorf("%s %+v", res.Action, res.Reasons)
+	}
+	if from := waitEvents(t, db, 1)[0].From; from != old {
+		t.Errorf("stored caller %s", from)
+	}
+	if !srv.ListedNumber(old) {
+		t.Error("not listed")
+	}
+}
+
 func TestPostedCallsRefusesWhatItCanNotRead(t *testing.T) {
 	srv, _ := newTestServer(t)
 	if w := do(t, srv, http.MethodPost, "/v1/calls", map[string]any{"customer": "x"}); w.Code != http.StatusBadRequest {

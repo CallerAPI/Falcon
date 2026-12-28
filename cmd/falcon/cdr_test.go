@@ -19,8 +19,8 @@ func TestSpamListReadsNumbersAsTheSwitchWritesThem(t *testing.T) {
 		}
 		return f
 	}
-	list := write("spam.csv", "phone\n\"+12125550100\",Other\n\n")
-	for from, want := range map[string]bool{"+12125550100": true, "12125550100": true, "2125550100": true, "2125550101": false, "": false} {
+	list := write("spam.csv", "phone\n\"+12125550100\",Other\n525512345678,Other\n5215512345679,Other\n\n")
+	for from, want := range map[string]bool{"+12125550100": true, "12125550100": true, "2125550100": true, "2125550101": false, "5215512345678": true, "5215512345679": true, "": false} {
 		rows := "customer,from,to,seconds,origid\n"
 		for i := range 300 {
 			rows += fmt.Sprintf("acme,%s,1415555%04d,60,one\n", from, i*7)

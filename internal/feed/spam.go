@@ -53,9 +53,21 @@ func (s *Spam) Contains(num string) bool {
 	defer s.mu.RUnlock()
 	_, ok := s.numbers[n]
 	if !ok {
-		_, ok = s.numbers[strings.TrimPrefix(n, "+")]
+		_, ok = s.numbers[WithoutMexican1(n)]
 	}
 	return ok
+}
+
+// WithoutMexican1 takes the 1 out of a Mexican mobile in the old form: +52, 1
+// and ten digits. Mexico dropped the 1 in 2019, but calls still carry it, and
+// the spam list holds the ten digits. No Mexican number starts with 0 or 1.
+// Every other number comes back as it is.
+func WithoutMexican1(e164 string) string {
+	rest, old := strings.CutPrefix(e164, "+521")
+	if !old || len(rest) != 10 || rest[0] < '2' {
+		return e164
+	}
+	return "+52" + rest
 }
 
 // LoadNumbers replaces the in-memory set. Used by the Zoom demo swap.

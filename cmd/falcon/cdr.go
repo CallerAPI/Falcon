@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/callerapi/falcon/internal/cdr"
+	"github.com/callerapi/falcon/internal/feed"
 	"github.com/callerapi/falcon/internal/risk"
 )
 
@@ -66,7 +67,8 @@ func cdrMain(args []string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
-		c.Listed = listed[risk.E164(c.From)]
+		from := risk.E164(c.From)
+		c.Listed = listed[from] || listed[feed.WithoutMexican1(from)]
 		b.Add(c)
 	}
 	res := b.Results()
