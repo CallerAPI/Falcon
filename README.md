@@ -210,6 +210,16 @@ To opt out, set this and restart:
 FALCON_SHARE=false
 ```
 
+The calls that Falcon takes with sharing off stay out of telemetry for good,
+also after you turn sharing on again. They do not go out as events and are not
+in the hourly counts. Calls that still waited when you turned sharing off are
+not sent later either. The hourly counts begin again with the next full hour.
+In the first hour the event of a new call can still tell something about these
+calls. A new call is scored with what its caller did in the last hour, and a
+reason in its event can say how many numbers that caller reached, that it dialed
+numbers in a row, how many trap numbers it dialed, how many of its calls were
+answered, and how long they were.
+
 The environment is the only switch. The dashboard shows the state and
 cannot change it, so a change of the setting is always a change of the
 deployment. Demo mode never shares, because its calls are synthetic.
@@ -1201,8 +1211,9 @@ FALCON_FLEET_TOKEN=<the same value as the hub>
 ```
 
 Each member copies new events to the hub every 30 seconds. The copy
-includes the called number and stays on your network. It does not change
-what telemetry sends to CallerAPI.
+includes the called number and stays on your network. The hub does not send
+these copies to CallerAPI and leaves them out of its hourly counts. Each
+switch shares its own calls, or none with `FALCON_SHARE=false`.
 
 The hub's own allow and deny rules are the shared list. Members pull
 them and keep their own local rules. A local rule with the same value
@@ -1212,7 +1223,12 @@ seconds.
 Members also pull caller counts for the other switches and add them in
 memory at score time. There is no network call on the INVITE. A hub that
 is down leaves each switch with its own counts. Counts older than two
-intervals are ignored.
+intervals are ignored. The hub scores with the copies it holds. So when a
+switch shares, the hub or a member, a reason in the event of its own call
+can say what that caller did on all switches together in the last hour,
+such as how many numbers it reached. That includes the calls of a switch
+with `FALCON_SHARE=false`. If no such figure may leave your network, turn
+sharing off on every switch.
 
 Point the switch at the primary Falcon. On timeout, send the next INVITE
 to the spare, or continue the call. The spare pulls the same rules and

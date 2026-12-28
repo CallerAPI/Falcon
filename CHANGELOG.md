@@ -53,6 +53,28 @@ Security
 - Telemetry redacts the called number when bytes that are not UTF-8 stand
   between its digits. Before, such a number in a Call-ID, a User-Agent, a
   reason or another SIP header was sent as it was.
+- Calls taken with `FALCON_SHARE=false` stay out of telemetry for good. Before,
+  they went to CallerAPI when sharing was turned on again: the calls with a
+  signal and the samples as redacted events, and the clean calls of the last 7
+  days in the hourly counts, with the calling number. With S3 variables set, the
+  events of calls that were in the bucket stayed here, but the counts went out.
+  Now neither does. Calls that still waited for CallerAPI when sharing was turned
+  off are not sent later either. The bucket still gets every call. Without a
+  bucket, Falcon marks 10,000 of the old calls a minute as done before it sends
+  the first new event. One limit stays. In the first hour a reason in the event
+  of a new call can still say what its caller did before, such as how many
+  numbers it reached. The README names these reasons.
+- Upgrade note: Falcon must know that sharing was off. When you update an install
+  that has `FALCON_SHARE=false` and want to turn sharing on, start the new
+  version once with `FALCON_SHARE=false`, then change it and restart. When you do
+  both in one step, the calls from before can still go out.
+- A fleet hub with sharing on leaves the calls that other switches copy to it
+  out of its hourly counts. Before, they were in these counts, with the calling
+  number, also those of a switch with `FALCON_SHARE=false`. The calls of a switch
+  that shares were counted twice, by the switch and by the hub. Update the hub.
+  Not changed: a switch scores a caller with what it did on all switches, and a
+  reason in an event that the hub or a member shares can say it. See Fleet in
+  the README.
 
 Changed
 

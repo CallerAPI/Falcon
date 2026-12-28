@@ -217,7 +217,7 @@ type hourOf struct {
 	rows []store.RollupRow
 }
 
-func (s hourOf) CleanRollups(context.Context, time.Time, time.Time, int) ([]store.RollupRow, error) {
+func (s hourOf) CleanRollups(context.Context, time.Time, time.Time, int, int64) ([]store.RollupRow, error) {
 	return s.rows, nil
 }
 

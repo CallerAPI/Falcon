@@ -28,16 +28,22 @@ type RollupRow struct {
 	LastSeen  time.Time
 }
 
-// RollupStore builds the hourly counts of clean calls.
+// RollupStore builds the hourly counts of clean calls. The calls up to the id
+// after are left out.
 type RollupStore interface {
-	CleanRollups(ctx context.Context, from, to time.Time, minCallerCalls int) ([]RollupRow, error)
+	CleanRollups(ctx context.Context, from, to time.Time, minCallerCalls int, after int64) ([]RollupRow, error)
 }
+
+// windowWhere selects the calls of a window that telemetry may count. On a
+// fleet hub the calls of other switches are not among them: a switch counts its
+// own, or has sharing off.
+const windowWhere = `received_unix >= ? AND received_unix < ? AND id > ? AND COALESCE(peer, '') = ''`
 
 // cleanWhere selects the clean inbound calls in a window. Outbound calls
 // carry the operator's own subscribers as the calling number, so they never
 // leave the host. The plus keeps SQLite off the index on action, which holds
 // every allowed call it ever stored.
-const cleanWhere = `received_unix >= ? AND received_unix < ? AND +action = 'allow' AND COALESCE(honeypot, 0) = 0
+const cleanWhere = windowWhere + ` AND +action = 'allow' AND COALESCE(honeypot, 0) = 0
   AND COALESCE(verstat, '') != 'TN-Validation-Failed' AND COALESCE(direction, '') != 'outbound'
   AND NOT (COALESCE(sampled, 0) = 1 AND EXISTS (SELECT 1 FROM voice_samples v WHERE v.event_id = events.id AND COALESCE(v.category, '') NOT IN ('', 'none')))`
 
@@ -55,7 +61,7 @@ const rollupCounts = `COUNT(*),
 // CleanRollups counts the clean calls in [from, to). A caller needs
 // minCallerCalls calls in the window to get a row. A caller whose number
 // holds the called number is left out: that is the subscriber's own number.
-func (s *SQLite) CleanRollups(ctx context.Context, from, to time.Time, minCallerCalls int) ([]RollupRow, error) {
+func (s *SQLite) CleanRollups(ctx context.Context, from, to time.Time, minCallerCalls int, after int64) ([]RollupRow, error) {
 	lo, hi := from.Unix(), to.Unix()
 	queries := []struct {
 		dim, key, label, extra, groupBy string
@@ -73,7 +79,7 @@ func (s *SQLite) CleanRollups(ctx context.Context, from, to time.Time, minCaller
 	for _, q := range queries {
 		sql := `SELECT ` + q.key + `, ` + q.label + `, COALESCE(MAX(` + verifiedSigner + `), ''), COALESCE(MAX(COALESCE(fingerprint, '')), ''), ` + rollupCounts +
 			` FROM events WHERE ` + cleanWhere + q.extra + q.groupBy
-		args := append([]any{lo, hi}, q.args...)
+		args := append([]any{lo, hi, after}, q.args...)
 		rows, err := s.reports.QueryContext(ctx, sql, args...)
 		if err != nil {
 			return nil, err
@@ -106,12 +112,12 @@ func (s *SQLite) CleanRollups(ctx context.Context, from, to time.Time, minCaller
 			return nil, err
 		}
 	}
-	return out, s.addCallees(ctx, out, hi)
+	return out, s.addCallees(ctx, out, hi, after)
 }
 
 // addCallees counts the distinct called numbers of each caller row over the
 // 24 hours that end at hi, across every inbound call.
-func (s *SQLite) addCallees(ctx context.Context, rows []RollupRow, hi int64) error {
+func (s *SQLite) addCallees(ctx context.Context, rows []RollupRow, hi, after int64) error {
 	idx := map[string]int{}
 	var numbers []string
 	for i, r := range rows {
@@ -122,11 +128,11 @@ func (s *SQLite) addCallees(ctx context.Context, rows []RollupRow, hi int64) err
 	}
 	for start := 0; start < len(numbers); start += 500 {
 		chunk := numbers[start:min(start+500, len(numbers))]
-		args := []any{hi - 24*3600, hi}
+		args := []any{hi - 24*3600, hi, after}
 		for _, n := range chunk {
 			args = append(args, n)
 		}
-		q := `SELECT from_num, COUNT(DISTINCT to_num) FROM events WHERE received_unix >= ? AND received_unix < ?
+		q := `SELECT from_num, COUNT(DISTINCT to_num) FROM events WHERE ` + windowWhere + `
   AND COALESCE(direction, '') != 'outbound' AND COALESCE(to_num, '') != '' AND from_num IN (` + placeholders(len(chunk)) + `) GROUP BY from_num`
 		res, err := s.reports.QueryContext(ctx, q, args...)
 		if err != nil {

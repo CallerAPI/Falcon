@@ -9,6 +9,7 @@ import (
 	"log"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/callerapi/falcon/internal/share"
@@ -30,6 +31,9 @@ type Queue struct {
 	// the hour that starts at the given time. Nil has none.
 	Flagged func(hour time.Time) []store.RollupRow
 
+	// cutoff is the last call that was taken before sharing came on again.
+	// CallerAPI never gets the calls up to it.
+	cutoff      int64
 	apiFailures int
 	// pauseUntil holds the next CallerAPI attempt after a failure.
 	pauseUntil time.Time
@@ -58,9 +62,59 @@ const (
 	maxRollupsPerPost = 5000
 	rollupMaxAge      = 7 * 24 * time.Hour
 	kvRollupNext      = "telemetry_rollup_next"
+	kvSharingWasOff   = "telemetry_was_off"
+	kvCutoff          = "telemetry_cutoff"
 )
 
-func (q *Queue) Run(ctx context.Context) {
+// Start drains in the background until ctx ends. Falcon must take no call
+// before it returns.
+func (q *Queue) Start(ctx context.Context) error {
+	if err := q.noteSharing(ctx); err != nil {
+		return err
+	}
+	go q.run(ctx)
+	return nil
+}
+
+// noteSharing leaves a note when sharing is off. The next start with sharing on
+// finds it and sets the cutoff. The hour in which that happens is not counted,
+// because the numbers from Flagged have no call id.
+func (q *Queue) noteSharing(ctx context.Context) error {
+	if q.CallerAPI == nil {
+		return q.Store.KVSet(ctx, kvSharingWasOff, "1")
+	}
+	off, err := q.Store.KVGet(ctx, kvSharingWasOff)
+	if err != nil {
+		return err
+	}
+	if off != "" {
+		last, err := q.Store.Recent(ctx, 1)
+		if err != nil {
+			return err
+		}
+		var id int64
+		if len(last) > 0 {
+			id = last[0].ID
+		}
+		for _, kv := range [][2]string{
+			{kvCutoff, strconv.FormatInt(id, 10)},
+			{kvRollupNext, q.clock().UTC().Truncate(time.Hour).Add(time.Hour).Format(time.RFC3339)},
+			{kvSharingWasOff, ""}, // Last, so that a stop in between repeats all of it.
+		} {
+			if err := q.Store.KVSet(ctx, kv[0], kv[1]); err != nil {
+				return err
+			}
+		}
+	}
+	v, err := q.Store.KVGet(ctx, kvCutoff)
+	if err != nil || v == "" {
+		return err
+	}
+	q.cutoff, err = strconv.ParseInt(v, 10, 64)
+	return err
+}
+
+func (q *Queue) run(ctx context.Context) {
 	if q.Interval <= 0 {
 		q.Interval = defaultInterval
 	}
@@ -168,11 +222,13 @@ func mark(ctx context.Context, as func(context.Context, []int64) error, events [
 
 // classify keeps each call with a signal as an evidence row and one clean
 // inbound call in CleanEvery as a sample. The other clean calls travel in
-// the hourly rollup. A clean outbound call is never sent.
+// the hourly rollup. A clean outbound call is never sent, and neither is a call
+// up to the cutoff.
 func (q *Queue) classify(events []store.Event) Batch {
 	var b Batch
 	for _, ev := range events {
 		switch {
+		case ev.ID <= q.cutoff:
 		case share.Evidence(ev):
 			b.Events, b.Kinds = append(b.Events, ev), append(b.Kinds, share.KindEvidence)
 		case q.CleanEvery > 0 && ev.Direction != "outbound" && ev.ID%int64(q.CleanEvery) == 0:
@@ -200,7 +256,7 @@ func (q *Queue) sendRollups(ctx context.Context) {
 		next = floor
 	}
 	for !next.After(ready) {
-		rows, err := q.Store.CleanRollups(ctx, next, next.Add(time.Hour), minCallerCalls)
+		rows, err := q.Store.CleanRollups(ctx, next, next.Add(time.Hour), minCallerCalls, q.cutoff)
 		if err != nil {
 			log.Printf("falcon telemetry: rollup %s: %v", next.Format(time.RFC3339), err)
 			return

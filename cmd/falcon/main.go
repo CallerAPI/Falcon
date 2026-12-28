@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -299,7 +300,15 @@ func main() {
 		}).Run(ctx)
 	}
 	logSharing(api)
-	go q.Run(ctx)
+	// The port comes first. A second Falcon on this database ends here, before
+	// it can change what the running one noted about sharing.
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		log.Fatalf("falcon http: %v", err)
+	}
+	if err := q.Start(ctx); err != nil {
+		log.Fatalf("falcon export: %v", err)
+	}
 	go store.Janitor(ctx, db, api.Retention)
 
 	if err := cfg.CheckToken(); err != nil {
@@ -323,7 +332,7 @@ func main() {
 	}
 	go func() {
 		log.Printf("Falcon %s listening on %s (profile=%s, dashboard /, screen POST /v1/screen, shaken=%v ipintel=%v)", version, cfg.Listen, cfg.Profile, cfg.Shaken, cfg.IPIntelEnabled())
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("falcon http: %v", err)
 		}
 	}()

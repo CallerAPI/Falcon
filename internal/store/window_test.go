@@ -101,7 +101,7 @@ func TestWindowsDoNotUseTheIndexOnAction(t *testing.T) {
 			t.Errorf("%+v:\n%s", c.f, plan)
 		}
 	}
-	if plan := planOf(t, s, "SELECT COUNT(*) FROM events WHERE "+cleanWhere, 1, 2); !strings.Contains(plan, inOrder) {
+	if plan := planOf(t, s, "SELECT COUNT(*) FROM events WHERE "+cleanWhere, 1, 2, 3); !strings.Contains(plan, inOrder) {
 		t.Errorf("rollup:\n%s", plan)
 	}
 	if plan := planOf(t, s, rejectedCustomersQuery, 1, 2, 50, 30); !strings.Contains(plan, window) {
