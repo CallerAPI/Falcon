@@ -378,22 +378,76 @@ func testVerifier(trust *shaken.TrustStore) *shaken.Verifier {
 	return shaken.New(trust, opts)
 }
 
-func TestScreenVerifiesPassportAndDeniesBySigner(t *testing.T) {
-	x5u, trust, leafKey := testSigner(t, "8181", "Gateway Eight LLC")
-	srv, db := newTestServer(t)
-	srv.Trust = trust
-	srv.Verifier = testVerifier(trust)
-
+// testIdentity is the Identity header of a call from 14155550100, signed now.
+func testIdentity(x5u string, leafKey *ecdsa.PrivateKey, attest string) string {
 	hdr, _ := json.Marshal(map[string]string{"alg": "ES256", "ppt": "shaken", "typ": "passport", "x5u": x5u})
-	body, _ := json.Marshal(map[string]any{"attest": "C", "origid": "abc", "iat": time.Now().Unix(), "orig": map[string]string{"tn": "14155550100"}, "dest": map[string][]string{"tn": {"15551212"}}})
+	body, _ := json.Marshal(map[string]any{"attest": attest, "origid": "abc", "iat": time.Now().Unix(), "orig": map[string]string{"tn": "14155550100"}, "dest": map[string][]string{"tn": {"15551212"}}})
 	input := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(body)
 	sum := sha256.Sum256([]byte(input))
 	r, s, _ := ecdsa.Sign(rand.Reader, leafKey, sum[:])
 	sig := make([]byte, 64)
 	r.FillBytes(sig[:32])
 	s.FillBytes(sig[32:])
-	identity := input + "." + base64.RawURLEncoding.EncodeToString(sig) + ";info=<" + x5u + ">;alg=ES256;ppt=shaken"
+	return input + "." + base64.RawURLEncoding.EncodeToString(sig) + ";info=<" + x5u + ">;alg=ES256;ppt=shaken"
+}
 
+// The signed number is compared with P-Asserted-Identity, else with From. A
+// call that hides the number in both is neither passed nor failed, whatever
+// word it hides behind.
+func TestSignedCallWithAHiddenCaller(t *testing.T) {
+	x5u, trust, leafKey := testSigner(t, "8181", "Gateway Eight LLC")
+	srv, _ := newTestServer(t)
+	srv.Verifier = testVerifier(trust)
+	identity := testIdentity(x5u, leafKey, "A")
+
+	const signed, other = "sip:+14155550100@ex", "sip:+14155550199@ex"
+	const passed, failed, none = shaken.VerstatPassed, shaken.VerstatFailed, shaken.VerstatNone
+	for _, tc := range []struct{ from, pai, want string }{
+		{signed, "", passed},
+		{other, "", failed},
+		{other, signed, passed},
+		{signed, other, failed},
+		{"sip:alice@ex", "", failed},
+		{"sip:10.0.0.5", "", none},
+		{"sip:anonymous@anonymous.invalid", "", none},
+		{"sip:Anonymous@ex", "", none},
+		{"sip:unavailable@ex", "", none},
+		{"sip:restricted@ex", "", none},
+		{"sip:unknown@ex", "", none},
+		{"sip:anonymous.invalid@ex", "", none},
+		{"sip:anonymous@anonymous.invalid", signed, passed},
+		{"sip:anonymous@anonymous.invalid", other, failed},
+		{"sip:10.0.0.5", signed, passed},
+		{"sip:10.0.0.5", other, failed},
+		{"sip:anonymous@anonymous.invalid", "sip:anonymous@ex", none},
+		{signed, "sip:anonymous@ex", passed},
+		{other, "sip:anonymous@ex", failed},
+	} {
+		headers := "Identity: " + identity + "\r\n"
+		if tc.pai != "" {
+			headers += "P-Asserted-Identity: <" + tc.pai + ">\r\n"
+		}
+		raw := strings.Replace(cleanInvite("CALLER", "Acme-SBC/1.0"), "sip:CALLER@ex", tc.from, 1)
+		res := screen(t, srv, "198.51.100.20", strings.Replace(raw, "Max-Forwards:", headers+"Max-Forwards:", 1))
+		if res.Signals.Verstat != tc.want || res.Signals.SignerSPC != "8181" {
+			t.Errorf("From %s, asserted %q: %s, want %s", tc.from, tc.pai, res.Signals.Verstat, tc.want)
+		}
+		if hasReason(res, "shaken_verify_failed") != (tc.want == failed) || hasReason(res, "shaken_unverifiable") != (tc.want == none) {
+			t.Errorf("From %s, asserted %q: reasons %+v", tc.from, tc.pai, res.Reasons)
+		}
+		if tc.want == none && res.Action != score.ActionAllow {
+			t.Errorf("From %s, asserted %q: %s at %d", tc.from, tc.pai, res.Action, res.RiskScore)
+		}
+	}
+}
+
+func TestScreenVerifiesPassportAndDeniesBySigner(t *testing.T) {
+	x5u, trust, leafKey := testSigner(t, "8181", "Gateway Eight LLC")
+	srv, db := newTestServer(t)
+	srv.Trust = trust
+	srv.Verifier = testVerifier(trust)
+
+	identity := testIdentity(x5u, leafKey, "C")
 	raw := strings.Replace(cleanInvite("+14155550100", "Acme-SBC/1.0"), "Max-Forwards: 70\r\n", "Max-Forwards: 70\r\nIdentity: "+identity+"\r\n", 1)
 	res := screen(t, srv, "198.51.100.20", raw)
 	if res.Signals.Verstat != shaken.VerstatPassed || res.Signals.SignerSPC != "8181" || res.Signals.SignerName != "Gateway Eight LLC" {

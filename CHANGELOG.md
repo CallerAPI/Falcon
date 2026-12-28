@@ -239,6 +239,15 @@ Fixed
 - Upgrade note: a number rule saved for such a host, for example a block of
   `10005`, no longer matches these calls. Delete that rule. To block a gateway,
   add a rule for its address.
+- A signed call that hides its caller ID and has no number in
+  `P-Asserted-Identity` gets `No-TN-Validation`, because there is no number to
+  compare with the signed one. Before, it failed with a word such as
+  `anonymous` in From, although networks remove the asserted number of a
+  private call. With no user part in From it passed, also with a signature
+  copied from another call. A forged, old, untrusted or revoked signature
+  still fails.
+- Upgrade note: such a call gets the 10 points of `shaken_unverifiable`, not
+  the 45 of `shaken_verify_failed`. With no user part in From it got none.
 - A hidden caller ID with a parameter, such as `<sip:anonymous;x=y@host>`, is
   read as hidden.
 - The dashboard offers no block or allow rule for a caller without a digit,

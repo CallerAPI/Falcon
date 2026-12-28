@@ -249,8 +249,11 @@ func (s *Server) enrich(ctx context.Context, snap sipmsg.Snapshot) (score.Enrich
 	var verification *shaken.Result
 	if s.Verifier != nil && snap.Identity.Raw != "" {
 		from := snap.PAIUser
-		if from == "" {
+		if score.IsAnonymous(from) {
 			from = snap.FromUser
+		}
+		if score.IsAnonymous(from) {
+			from = ""
 		}
 		res := s.Verifier.Verify(ctx, snap.Identity.Raw, from, snap.ToUser)
 		verification = &res

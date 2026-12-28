@@ -203,6 +203,43 @@ func TestVerifyFailsOnUntrustedRootAndOrigMismatchAndStale(t *testing.T) {
 	}
 }
 
+// Without a calling number there is nothing to compare with the signed one, so
+// the call never passes. It fails only when another check fails.
+func TestVerifyWithoutACallingNumber(t *testing.T) {
+	p := newPKI(t, "1234")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(p.chainPEM) }))
+	defer srv.Close()
+	now := time.Now().Unix()
+	good := p.passport(t, srv.URL, "A", "14155550100", "15551212", now)
+	stale := p.passport(t, srv.URL, "A", "14155550100", "15551212", now-600)
+	parts, other := strings.Split(good, "."), strings.Split(p.passport(t, srv.URL, "A", "14155550199", "15551212", now), ".")
+	forged := strings.Join([]string{parts[0], other[1], parts[2]}, ".")
+	trusted, untrusted := newVerifier(trustWithRoot(p)), newVerifier(trustWithRoot(newPKI(t, "9999")))
+	revoked := newVerifier(trustWithRoot(p))
+	revoked.Trust.revoked[p.leafCert.SerialNumber.Text(16)] = struct{}{}
+
+	for _, tc := range []struct {
+		name, id, from, want string
+		v                    *Verifier
+	}{
+		{"right number", good, "+14155550100", VerstatPassed, trusted},
+		{"wrong number", good, "+14155550199", VerstatFailed, trusted},
+		{"no number", good, "", VerstatNone, trusted},
+		{"no number, old signature", stale, "", VerstatFailed, trusted},
+		{"no number, forged signature", forged, "", VerstatFailed, trusted},
+		{"no number, untrusted signer", good, "", VerstatFailed, untrusted},
+		{"no number, revoked signer", good, "", VerstatFailed, revoked},
+	} {
+		r := tc.v.Verify(context.Background(), tc.id, tc.from, "+15551212")
+		if r.Verstat != tc.want {
+			t.Errorf("%s: %s, want %s, errors %v", tc.name, r.Verstat, tc.want, r.Errors)
+		}
+		if said := strings.Contains(strings.Join(r.Errors, " "), "no calling number"); said != (tc.from == "") {
+			t.Errorf("%s: errors %v", tc.name, r.Errors)
+		}
+	}
+}
+
 func TestVerifyRevokedSerial(t *testing.T) {
 	p := newPKI(t, "1234")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(p.chainPEM) }))
@@ -242,7 +279,7 @@ func TestColdCacheRespectsBudgetThenWarms(t *testing.T) {
 	close(release)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		r = v.Verify(context.Background(), id, "", "")
+		r = v.Verify(context.Background(), id, "+14155550100", "")
 		if r.Verstat == VerstatPassed {
 			return
 		}

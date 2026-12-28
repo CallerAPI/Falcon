@@ -949,7 +949,7 @@ both on a timer. Each screened Identity header gets a `verstat`:
 | --- | --- |
 | `TN-Validation-Passed` | Signature, chain, validity, CRL, freshness, and orig all check out. |
 | `TN-Validation-Failed` | At least one check failed. The reasons say which. |
-| `No-TN-Validation` | No Identity header, or the certificate could not be fetched in time. |
+| `No-TN-Validation` | No Identity header, the certificate could not be fetched in time, or the caller ID is hidden and `P-Asserted-Identity` has no number to compare with the signed one. |
 
 The switch never waits on a cold cache. A fetch that misses the per-call
 budget (`FALCON_SHAKEN_BUDGET`, default 400 ms) returns `No-TN-Validation`

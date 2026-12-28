@@ -199,7 +199,8 @@ func New(trust *TrustStore, opts Options) *Verifier {
 }
 
 // Verify checks one Identity header value. fromTN and toTN are the E.164
-// numbers the SIP message carries; empty means do not compare.
+// numbers the SIP message carries. An empty fromTN means the caller is hidden:
+// no number is validated, so the result is No-TN-Validation at best.
 func (v *Verifier) Verify(ctx context.Context, identity, fromTN, toTN string) Result {
 	start := v.Now()
 	r := Result{Verstat: VerstatNone}
@@ -331,11 +332,18 @@ func (v *Verifier) Verify(ctx context.Context, identity, fromTN, toTN string) Re
 	if r.IAT > 0 && !r.Fresh {
 		r.Errors = append(r.Errors, fmt.Sprintf("iat is %ds from now", now.Unix()-r.IAT))
 	}
-	if fromTN != "" && r.OrigTN != "" && !r.OrigMatch {
+	sound := r.Signature && r.CertValid && r.Chain && !r.Revoked && (r.IAT == 0 || r.Fresh)
+	switch {
+	case fromTN == "":
+		// RFC 8224 6.2.4: the orig claim alone never names the caller, or a
+		// copied PASSporT would pass.
+		r.Errors = append(r.Errors, "no calling number to compare with orig tn")
+		if sound {
+			r.Verstat = VerstatNone
+		}
+	case r.OrigTN != "" && !r.OrigMatch:
 		r.Errors = append(r.Errors, "orig tn does not match the calling number")
-	}
-
-	if r.Signature && r.CertValid && r.Chain && !r.Revoked && (r.IAT == 0 || r.Fresh) && (fromTN == "" || r.OrigTN == "" || r.OrigMatch) {
+	case sound:
 		r.Verstat = VerstatPassed
 	}
 	return r
