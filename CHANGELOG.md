@@ -167,6 +167,17 @@ Fixed
 - In the `customer_reject_rate` webhook, `distinct_callees` is the count of
   different called numbers. Before, it held the count of different calling
   numbers. Check any limit that your platform sets on this field.
+- A call without a called number, such as one to `urn:service:sos`, no longer
+  counts as one more called number. That goes for `distinct_callees` in the
+  webhook and for the callers on the Overview and in Threats.
+- `PUT /v1/alerts/settings` refuses an `alert_customer_reject_pct` below 0 or
+  above 100000, like the other limits. Before, a negative value turned the
+  customer alert off without an error. To turn it off, set 0. If a negative
+  value is saved, alert settings can not be saved until you send
+  `{"alert_customer_reject_pct": 0}` or another valid value.
+- The Overview counts signers faster when many certificates have no name. With
+  300 such signers and 180,000 calls that took 0.7 to 0.8 seconds, and now 0.3
+  to 0.4 in our test. With names nothing changes.
 - The Overview lists the customers that spoof caller IDs in a fixed order,
   the one with the most numbers first. Before, the order was random. The
   page shows eight lines, so with more of them a customer could be gone

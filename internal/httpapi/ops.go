@@ -95,7 +95,7 @@ func (s *Server) handleAlertSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "alert_webhook_url must be http or https"})
 			return
 		}
-		for name, v := range map[string]int{"alert_min_calls": th.MinCalls, "alert_signer_reject_pct": th.SignerRejectPct, "alert_reject_pct": th.RejectPct, "alert_verify_fail_pct": th.VerifyFailPct, "alert_trust_stale_hours": th.TrustStaleHours} {
+		for name, v := range map[string]int{"alert_min_calls": th.MinCalls, "alert_signer_reject_pct": th.SignerRejectPct, "alert_reject_pct": th.RejectPct, "alert_verify_fail_pct": th.VerifyFailPct, "alert_trust_stale_hours": th.TrustStaleHours, "alert_customer_reject_pct": th.CustomerRejectPct} {
 			if v < 0 || v > 100000 {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": name + " out of range"})
 				return

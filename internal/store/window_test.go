@@ -352,6 +352,61 @@ func TestSignersNameTheNewestCertificateWithAName(t *testing.T) {
 	}
 }
 
+// The signers come in the order of their code. When the count rises with it,
+// each one pushes an earlier one out of the first rows. The names must be
+// looked up after that, or SQLite looks up one for every signer.
+func TestSignersLooksUpTheNamesItReturns(t *testing.T) {
+	s, _ := openTest(t)
+	ctx, now := context.Background(), time.Now()
+	for i := range 6 {
+		name := fmt.Sprint("Signer ", i)
+		if i == 4 {
+			name = ""
+		}
+		for range i + 1 {
+			if _, err := s.Insert(ctx, Event{ReceivedAt: now, SignerSPC: fmt.Sprint("90", i), SignerName: name, Action: score.ActionAllow}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	want := []Party{{Name: "905", Label: "Signer 5", Total: 6}, {Name: "904", Total: 5}, {Name: "903", Label: "Signer 3", Total: 4}}
+	if got, err := s.Signers(ctx, now, now.Add(time.Minute), 3); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, %v\nwant %+v", got, err, want)
+	}
+	plan := planOf(t, s, signersQuery, 1, 2, 3)
+	if first, _, ok := strings.Cut(plan, "SCAN s\n"); !ok || !strings.Contains(first, "FOR ORDER BY") || strings.Contains(first, "events_signer") {
+		t.Errorf("names are looked up before the signers are sorted:\n%s", plan)
+	}
+}
+
+// An INVITE can come without a called number, such as one to urn:service:sos.
+func TestNoCalledNumberIsNoCallee(t *testing.T) {
+	s, _ := openTest(t)
+	ctx, now := context.Background(), time.Now()
+	add := func(from, to string, action score.Action) {
+		if _, err := s.Insert(ctx, Event{ReceivedAt: now, From: from, To: to, Action: action, Direction: "outbound", Customer: from}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, to := range []string{"+1", "+2", "+2", "", ""} {
+		add("bad", to, []score.Action{score.ActionReject, score.ActionFlag}[i%2])
+	}
+	// Eight called numbers put a caller on the list of suspects.
+	for i := range 8 {
+		add("seven", strings.Repeat("9", i), score.ActionAllow)
+	}
+	to := now.Add(time.Minute)
+	if got, err := s.RejectedCustomers(ctx, now, to, 5, 1); err != nil || len(got) != 1 || got[0].Destinations != 2 {
+		t.Errorf("rejected customers: %+v, %v", got, err)
+	}
+	if got, err := s.FlaggedCallers(ctx, now, to, 5); err != nil || len(got) != 1 || got[0].Destinations != 2 {
+		t.Errorf("flagged callers: %+v, %v", got, err)
+	}
+	if got, err := s.Suspects(ctx, now, to, "", 5); err != nil || len(got) != 1 || got[0].Destinations != 2 {
+		t.Errorf("suspects: %+v, %v", got, err)
+	}
+}
+
 func TestSuspectReasonsKeepTheDirection(t *testing.T) {
 	s, _ := openTest(t)
 	ctx, now := context.Background(), time.Now()

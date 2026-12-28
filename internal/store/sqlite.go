@@ -584,13 +584,16 @@ FROM events WHERE received_unix >= ? AND received_unix < ? GROUP BY received_uni
 	latencyQuery = `SELECT latency_us, COUNT(*) FROM events
 WHERE received_unix >= ? AND received_unix < ? AND latency_us > 0 GROUP BY latency_us ORDER BY latency_us`
 
-	// The name is the newest one in the window. A certificate can have none.
+	// The name is the newest one in the window. A certificate can have none,
+	// and then the lookup reads all calls of the signer. The LIMIT is inside,
+	// so SQLite looks up only the names it returns.
 	signersQuery = `SELECT signer_spc,
-  COALESCE((SELECT signer_name FROM events n WHERE n.signer_spc = events.signer_spc AND n.received_unix >= ?1 AND n.received_unix < ?2
-    AND n.signer_name != '' ORDER BY n.received_unix DESC LIMIT 1), ''),
-  COUNT(*), SUM(action = 'reject'), SUM(COALESCE(verstat, '') = 'TN-Validation-Failed'), 0
-FROM events WHERE received_unix >= ?1 AND received_unix < ?2 AND signer_spc != ''
-GROUP BY signer_spc ORDER BY 3 DESC, 1 LIMIT ?3`
+  COALESCE((SELECT signer_name FROM events n WHERE n.signer_spc = s.signer_spc AND n.received_unix >= ?1 AND n.received_unix < ?2
+    AND n.signer_name != '' ORDER BY n.received_unix DESC LIMIT 1), ''), total, rejected, failed, 0
+FROM (SELECT signer_spc, COUNT(*) AS total, SUM(action = 'reject') AS rejected, SUM(COALESCE(verstat, '') = 'TN-Validation-Failed') AS failed
+  FROM events WHERE received_unix >= ?1 AND received_unix < ?2 AND signer_spc != ''
+  GROUP BY signer_spc ORDER BY total DESC, signer_spc LIMIT ?3) s
+ORDER BY total DESC, signer_spc`
 
 	rejectedSourcesQuery = `SELECT source_ip, '',
   (SELECT COUNT(*) FROM events a WHERE a.source_ip = r.source_ip AND a.received_unix >= ?1 AND a.received_unix < ?2), n, 0, 0
@@ -606,7 +609,7 @@ ORDER BY 3 DESC, 1 LIMIT ?3`
   HAVING n * 100 >= ?3 * ?4),
 t AS MATERIALIZED (SELECT customer, n, (SELECT COUNT(*) FROM events a
   WHERE a.customer = r.customer AND a.received_unix >= ?1 AND a.received_unix < ?2 AND a.direction = 'outbound') AS total FROM r)
-SELECT customer, '', total, n, 0, (SELECT COUNT(DISTINCT to_num) FROM events a
+SELECT customer, '', total, n, 0, (SELECT COUNT(DISTINCT NULLIF(to_num, '')) FROM events a
   WHERE a.customer = t.customer AND a.received_unix >= ?1 AND a.received_unix < ?2 AND a.direction = 'outbound')
 FROM t WHERE total >= ?3 AND n * 100 / total >= ?4 ORDER BY total DESC, 1`
 
@@ -614,7 +617,7 @@ FROM t WHERE total >= ?3 AND n * 100 / total >= ?4 ORDER BY total DESC, 1`
 	// reached decide between the first 1,000, because that count takes one
 	// more read for each.
 	flaggedCallersQuery = `SELECT from_num, n,
-  (SELECT COUNT(DISTINCT to_num) FROM events c WHERE c.from_num = f.from_num AND c.received_unix >= ?1 AND c.received_unix < ?2)
+  (SELECT COUNT(DISTINCT NULLIF(to_num, '')) FROM events c WHERE c.from_num = f.from_num AND c.received_unix >= ?1 AND c.received_unix < ?2)
 FROM (SELECT from_num, COUNT(*) AS n, MAX(risk_score) AS risk FROM events WHERE received_unix >= ?1 AND received_unix < ?2
   AND +action IN ('flag', 'challenge') AND from_num != '' GROUP BY from_num ORDER BY n DESC, risk DESC, from_num LIMIT 1000) f
 ORDER BY n DESC, risk DESC, 3 DESC, from_num LIMIT ?3`
@@ -890,7 +893,7 @@ SELECT from_num, COUNT(*),
   SUM(CASE WHEN action = 'reject' THEN 1 ELSE 0 END),
   SUM(CASE WHEN action = 'flag' OR action = 'challenge' THEN 1 ELSE 0 END),
   AVG(risk_score), MAX(risk_score),
-  COUNT(DISTINCT to_num),
+  COUNT(DISTINCT NULLIF(to_num, '')) AS reached,
   SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END),
   SUM(CASE WHEN direction != 'outbound' THEN 1 ELSE 0 END),
   MAX(received_unix)
@@ -899,8 +902,8 @@ WHERE received_unix >= ? AND received_unix < ? AND from_num != ''` + sent + `
 GROUP BY from_num
 HAVING SUM(CASE WHEN action IN ('flag', 'challenge', 'reject') THEN 1 ELSE 0 END) > 0
   OR MAX(risk_score) >= 40
-  OR COUNT(DISTINCT to_num) >= 8
-ORDER BY SUM(CASE WHEN action = 'flag' OR action = 'challenge' THEN 1 ELSE 0 END) DESC, MAX(risk_score) DESC, COUNT(DISTINCT to_num) DESC
+  OR reached >= 8
+ORDER BY SUM(CASE WHEN action = 'flag' OR action = 'challenge' THEN 1 ELSE 0 END) DESC, MAX(risk_score) DESC, reached DESC
 LIMIT ?`
 	rows, err := s.reports.QueryContext(ctx, q, from.UTC().Unix(), to.UTC().Unix(), limit)
 	if err != nil {

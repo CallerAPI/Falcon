@@ -62,6 +62,11 @@ func TestAlertSettingsRoundTripAndTest(t *testing.T) {
 	if w := do(t, srv, http.MethodPut, "/v1/alerts/settings", map[string]any{"alert_webhook_url": "ftp://x"}); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad scheme accepted: %d", w.Code)
 	}
+	for v, want := range map[int]int{-1: 400, 0: 200, 100000: 200, 100001: 400} {
+		if w := do(t, srv, http.MethodPut, "/v1/alerts/settings", map[string]any{"alert_customer_reject_pct": v}); w.Code != want {
+			t.Errorf("alert_customer_reject_pct %d: %d, want %d", v, w.Code, want)
+		}
+	}
 	w = do(t, srv, http.MethodGet, "/v1/audit", nil)
 	if !strings.Contains(w.Body.String(), `\"alert_webhook_url\":\"set\"`) {
 		t.Fatalf("audit must not carry the webhook url: %s", w.Body.String())
