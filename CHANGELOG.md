@@ -130,7 +130,11 @@ Fixed
 - When a proxy rings two phones and both answer, the bridge hangs up the
   second one. Before, that phone got no ACK and no BYE and stayed up until it
   gave up by itself.
+- A bridged call to a ring group of ten or more phones goes through. Before,
+  the caller got `503` as soon as the tenth phone rang, and the phones rang on.
 - A far end that hangs up before the ACK of Falcon gets no BYE after its own.
+- When the far end hangs up at the moment Falcon ends the call too, the caller
+  gets one BYE, not two.
 - A call that the caller cancels just before the `200` of Falcon has no
   connect time in its row any more.
 - The call bridge carries calls that reach it over TCP. Before, each of them

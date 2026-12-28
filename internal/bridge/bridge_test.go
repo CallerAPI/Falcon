@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -346,16 +347,37 @@ func (sw *fakeSwitch) call(ctx context.Context, bridge string, rtpPort int, extr
 		return nil, nil, err
 	}
 	var codes []int
-	var mu sync.Mutex
-	err = dlg.WaitAnswer(ctx, sipgo.AnswerOptions{OnResponse: func(res *sip.Response) error {
-		mu.Lock()
-		codes = append(codes, res.StatusCode)
-		mu.Unlock()
+	err = sw.waitAnswer(ctx, dlg, func(code int) { codes = append(codes, code) })
+	return dlg, codes, err
+}
+
+// waitAnswer reads the responses to leg A until the final one, also after the
+// 11 that sipgo's WaitAnswer takes. When ctx ends it sends the CANCEL itself:
+// that of WaitAnswer can crash the process when the switch closes before Falcon
+// answered it, as at the end of a test.
+func (sw *fakeSwitch) waitAnswer(ctx context.Context, dlg *sipgo.DialogClientSession, on func(code int)) error {
+	answer, end := context.WithCancelCause(context.Background())
+	defer end(nil)
+	stop := context.AfterFunc(ctx, func() {
+		time.AfterFunc(5*time.Second, func() { end(sipgo.WaitAnswerForceCancelErr) })
+		_, _ = sw.cli.Do(answer, cancelOf(dlg.InviteRequest))
+	})
+	defer stop()
+	seen := 0
+	opts := sipgo.AnswerOptions{OnResponse: func(res *sip.Response) error {
+		seen++
+		on(res.StatusCode)
 		return nil
-	}})
-	mu.Lock()
-	defer mu.Unlock()
-	return dlg, append([]int(nil), codes...), err
+	}}
+	err := dlg.WaitAnswer(answer, opts)
+	for err != nil && seen > 10 && dlg.InviteResponse.IsProvisional() {
+		seen = 0
+		err = dlg.WaitAnswer(answer, opts)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // invite sends the INVITE of leg A.
@@ -1134,10 +1156,10 @@ func TestFarEndThatAnswersAStoppedCallIsHungUp(t *testing.T) {
 	}
 }
 
-// rawFarEnd is a far end that answers the INVITE with the code it gets from
-// first, such as 180. onCancel answers the INVITE and the CANCEL when
+// rawFarEnd is a far end that answers the INVITE with each code it gets from
+// codes, such as 180. onCancel answers the INVITE and the CANCEL when
 // Falcon's CANCEL arrives. rawFarEnd returns the requests that arrive.
-func (h *harness) rawFarEnd(first <-chan int, onCancel func(invite, cancel func(code int))) <-chan *sip.Request {
+func (h *harness) rawFarEnd(codes <-chan int, onCancel func(invite, cancel func(code int))) <-chan *sip.Request {
 	h.t.Helper()
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -1176,7 +1198,11 @@ func (h *harness) rawFarEnd(first <-chan int, onCancel func(invite, cancel func(
 			case sip.INVITE:
 				invite = req
 				invite.To().Params.Add("tag", "far")
-				go func() { answer(req, <-first) }()
+				go func() {
+					for code := range codes {
+						answer(req, code)
+					}
+				}()
 			case sip.CANCEL:
 				onCancel(func(code int) { answer(invite, code) }, func(code int) { answer(req, code) })
 			case sip.BYE:
@@ -1220,12 +1246,11 @@ func TestFarEndWhoseAnswerCrossesTheCancelIsHungUp(t *testing.T) {
 				go func() {
 					dlgA, err := h.sw.invite(ctx, h.bridgeAddr(), 30000)
 					if err == nil {
-						_ = dlgA.WaitAnswer(ctx, sipgo.AnswerOptions{OnResponse: func(res *sip.Response) error {
-							if res.StatusCode == 180 {
+						_ = h.sw.waitAnswer(ctx, dlgA, func(code int) {
+							if code == 180 {
 								rings <- struct{}{}
 							}
-							return nil
-						}})
+						})
 					}
 				}()
 				invite := wantRequest(t, atFarEnd, sip.INVITE)
@@ -1239,6 +1264,81 @@ func TestFarEndWhoseAnswerCrossesTheCancelIsHungUp(t *testing.T) {
 				if rows, err := h.db.LiveCalls(context.Background()); err != nil || len(rows) != 0 {
 					t.Errorf("%d calls still saved as live, %v", len(rows), err)
 				}
+			})
+		}
+	}
+}
+
+// A proxy passes on the 180 of each phone that it rings (RFC 3261 16.7). With
+// its own 100 that is more than the 11 responses that sipgo's WaitAnswer takes.
+// The call must go on as with one phone, also when it is given up after that.
+func TestRingGroup(t *testing.T) {
+	for name, tc := range map[string]struct {
+		giveUp func(c *call, hangUp func()) // nil: the first phone answers
+		want   int                          // the final answer the caller gets, 0 when it cancelled
+	}{
+		"answered":       {want: 200},
+		"caller cancels": {giveUp: func(_ *call, hangUp func()) { hangUp() }},
+		"ring limit":     {giveUp: func(c *call, _ func()) { c.stopRing() }, want: 503},
+	} {
+		for _, phones := range []int{10, 25} {
+			t.Run(fmt.Sprintf("%s, %d phones", name, phones), func(t *testing.T) {
+				h := newHarness(t, options{action: score.ActionAllow})
+				codes := make(chan int, phones+2)
+				defer close(codes)
+				codes <- 100
+				for range phones {
+					codes <- 180
+				}
+				// A phone answers while Falcon's CANCEL is on its way.
+				atFarEnd := h.rawFarEnd(codes, func(invite, cancel func(code int)) { invite(200); cancel(200) })
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				heard, left := make(chan int, phones+1), make(chan struct{})
+				go func() {
+					defer close(left)
+					dlgA, err := h.sw.invite(ctx, h.bridgeAddr(), 30000)
+					if err == nil {
+						err = h.sw.waitAnswer(ctx, dlgA, func(code int) {
+							if code != 100 {
+								heard <- code
+							}
+						})
+					}
+					if err == nil {
+						_ = dlgA.Ack(ctx)
+						_ = dlgA.Bye(ctx)
+					}
+				}()
+				hear := func(want int) {
+					t.Helper()
+					select {
+					case code := <-heard:
+						if code != want {
+							t.Fatalf("the caller got %d, want %d", code, want)
+						}
+					case <-time.After(3 * time.Second):
+						t.Fatalf("the caller got no %d", want)
+					}
+				}
+				invite := wantRequest(t, atFarEnd, sip.INVITE)
+				for range phones {
+					hear(180)
+				}
+				c := h.br.lookup(callIDOf(invite))
+				if tc.giveUp == nil {
+					codes <- 200
+				} else {
+					tc.giveUp(c, cancel)
+					wantRequest(t, atFarEnd, sip.CANCEL)
+				}
+				if tc.want != 0 {
+					hear(tc.want)
+				}
+				wantRequest(t, atFarEnd, sip.ACK)
+				wantRequest(t, atFarEnd, sip.BYE)
+				<-left
+				waitFor(t, "row closed", 3*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
 			})
 		}
 	}
@@ -1516,16 +1616,19 @@ func TestStopHangsUpAllCallsAtOnce(t *testing.T) {
 	close(confirm)
 }
 
-// A far end can hang up just before a stop. The caller then gets a BYE for
-// each, and the second one counts when it refuses the first. The call is over
-// after the first one, and the stop must still wait for the second.
+// The BYE of the far end can cross the one it gets at a stop. The call is over
+// once the caller has its BYE, and the stop must still wait for the far end.
 func TestStopWaitsForEachBye(t *testing.T) {
 	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
-	first, second := make(chan struct{}), make(chan struct{})
-	arrived, answer := make(chan struct{}, 2), make(chan chan struct{}, 2)
-	answer <- first
-	answer <- second
-	h.sw.onBye = func(*sip.Request) { mine := <-answer; arrived <- struct{}{}; <-mine }
+	arrived, answer := make(chan string, 2), make(chan struct{})
+	var byes atomic.Int32
+	h.sw.onBye = func(bye *sip.Request) {
+		first := byes.Add(1) == 1 // Counted before the test lets the next BYE out.
+		arrived <- callIDOf(bye)
+		if first {
+			<-answer
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	dlgA, c := h.answered(ctx)
@@ -1534,18 +1637,74 @@ func TestStopWaitsForEachBye(t *testing.T) {
 	h.sw.mu.Lock()
 	farEnd := h.sw.dlgB[c.bID]
 	h.sw.mu.Unlock()
-	go func() { _ = farEnd.Bye(ctx) }()
-	<-arrived
 	h.cancel()
-	<-arrived
-	close(first)
+	if id := <-arrived; id != c.bID {
+		t.Fatalf("the first BYE of the stop is on %s", id)
+	}
+	go func() { _ = farEnd.Bye(ctx) }()
 	waitFor(t, "row closed", 3*time.Second, func() bool { return h.mediaRow(c.id).EndMS > 0 })
 	select {
 	case <-h.done:
-		t.Fatal("the stop did not wait for the second BYE")
+		t.Fatal("the stop did not wait for the BYE of the far end")
 	case <-time.After(200 * time.Millisecond):
 	}
-	close(second)
+	close(answer)
+}
+
+// A far end can hang up at the moment of a stop. The caller gets one BYE for
+// both, also when it refuses that BYE, and the stop waits for its answer.
+func TestCallerGetsOneBye(t *testing.T) {
+	for _, refuses := range []bool{false, true} {
+		h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+		arrived, answer := make(chan string, 8), make(chan struct{})
+		h.sw.onBye = func(bye *sip.Request) {
+			if refuses {
+				h.sw.mu.Lock()
+				delete(h.sw.dlgA, callIDOf(bye)) // The switch answers 481.
+				h.sw.mu.Unlock()
+			}
+			arrived <- callIDOf(bye)
+			<-answer
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		dlgA, c := h.answered(ctx)
+		_ = dlgA.Ack(ctx)
+		waitFor(t, "the caller's ACK", 3*time.Second, func() bool { return c.a.LoadState() == sip.DialogStateConfirmed })
+		if code := h.strayBye(ctx, c.b.InviteResponse.To().Params, c.b.InviteRequest.From().Params, c.bID, 1<<30); code != 200 {
+			t.Fatalf("the BYE of the far end got %d", code)
+		}
+		got := []string{<-arrived}
+		h.cancel()
+		select {
+		case <-h.done:
+			t.Fatal("the stop did not wait for the answer of the caller")
+		case <-time.After(200 * time.Millisecond):
+		}
+		close(answer)
+		<-h.done
+		for len(arrived) > 0 {
+			got = append(got, <-arrived)
+		}
+		if !slices.Equal(got, []string{c.id}) {
+			t.Fatalf("refuses %v: BYEs on %v, want one on the caller %s", refuses, got, c.id)
+		}
+	}
+}
+
+// No BYE goes out before the ACK of the caller. A hangup that waits for it in
+// vain leaves the BYE to a later one.
+func TestCallerWithoutAnAckGetsItsByeFromALaterHangup(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dlgA, c := h.answered(ctx)
+	c.hangupA() // Gives up after 5 seconds.
+	if n := len(h.sw.byes); n != 0 {
+		t.Fatalf("%d BYEs before the ACK", n)
+	}
+	c.hangupA()
+	h.wantBye(dlgA.InviteRequest)
 }
 
 // beforeListed runs do between the count of a call and its place in the list

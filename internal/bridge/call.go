@@ -165,34 +165,34 @@ type call struct {
 	det          *fas.Detector
 	row          store.MediaCall
 
-	mu         sync.Mutex
-	aSDP       []byte
-	bSDP       []byte
-	codec      string
-	decodable  bool
-	earlySent  bool
-	finalSent  bool
-	connected  bool
-	answered   bool
-	ringAt     time.Time
-	answerAt   time.Time
-	connectAt  time.Time
-	endAt      time.Time
-	status     int
-	endedBy    string
-	fasAction  string
-	looped     bool
-	live       store.LiveCall
-	stopRing   context.CancelFunc
-	stored     chan struct{}
-	torn       sync.Once
-	done       chan struct{}
-	finalizing sync.WaitGroup
-	callerBye  atomic.Bool  // the caller sent a BYE
-	calleeBye  atomic.Bool  // the far end sent a BYE
-	calleeTag  atomic.Value // the tag in that BYE: another phone can have sent it
-	byeB       sync.Mutex   // held while a BYE to the far end is open
-	byeSent    bool         // under byeB: the far end got its BYE
+	mu        sync.Mutex
+	aSDP      []byte
+	bSDP      []byte
+	codec     string
+	decodable bool
+	earlySent bool
+	finalSent bool
+	connected bool
+	answered  bool
+	ringAt    time.Time
+	answerAt  time.Time
+	connectAt time.Time
+	endAt     time.Time
+	status    int
+	endedBy   string
+	fasAction string
+	looped    bool
+	live      store.LiveCall
+	stopRing  context.CancelFunc
+	stored    chan struct{}
+	torn      sync.Once
+	done      chan struct{}
+	callerBye atomic.Bool  // the caller sent a BYE
+	calleeBye atomic.Bool  // the far end sent a BYE
+	calleeTag atomic.Value // the tag in that BYE: another phone can have sent it
+	byeA      sync.Mutex   // held while a BYE to the caller is open
+	byeB      sync.Mutex   // held while a BYE to the far end is open
+	byeSent   bool         // under byeB: the far end got its BYE
 }
 
 // later runs one database write of this call after the ones before it, so
@@ -421,8 +421,10 @@ func (c *call) waitAnswer(wait context.Context) error {
 		case <-answer.Done():
 			return
 		}
-		time.AfterFunc(64*sip.T1, func() { end(sipgo.WaitAnswerForceCancelErr) })
-		_, _ = c.s.cli.Do(context.Background(), cancelOf(c.b.InviteRequest), fromFalcon)
+		limit := time.AfterFunc(64*sip.T1, func() { end(sipgo.WaitAnswerForceCancelErr) })
+		defer limit.Stop()
+		_, _ = c.s.cli.Do(answer, cancelOf(c.b.InviteRequest), fromFalcon)
+		<-answer.Done()
 	})
 	defer stop()
 	seen := 0
@@ -437,9 +439,10 @@ func (c *call) waitAnswer(wait context.Context) error {
 		return c.onResponse(res)
 	}}
 	err := c.b.WaitAnswer(answer, opts)
-	// sipgo's WaitAnswer returns after 11 responses and leaves the INVITE
-	// open. After the CANCEL the final answer is still to come, so read on.
-	for err != nil && seen > 10 && wait.Err() != nil && answer.Err() == nil && c.b.InviteResponse.IsProvisional() {
+	// sipgo's WaitAnswer returns after 11 responses and leaves the INVITE open.
+	// A proxy that rings ten phones sends more (RFC 3261 16.7), so read on, also
+	// when answer has ended: only WaitAnswer can close the INVITE then.
+	for err != nil && seen > 10 && c.b.InviteResponse.IsProvisional() {
 		seen = 0
 		err = c.b.WaitAnswer(answer, opts)
 	}
@@ -870,15 +873,19 @@ func (c *call) hangup(why string) {
 	c.teardown(why)
 }
 
-// hangupA hangs up a caller that connect answered. Call finalA first: it
-// fails a caller with no final answer yet, and connect then sends none.
+// hangupA hangs up a caller that connect answered, with one BYE. Call finalA
+// first: it fails a caller with no final answer yet, and connect then sends
+// none. The lock makes a second hangup wait for the end of the first BYE.
 func (c *call) hangupA() {
+	c.byeA.Lock()
+	defer c.byeA.Unlock()
 	c.mu.Lock()
 	connected := c.connected
 	c.mu.Unlock()
 	// A caller that hung up gets no BYE. sipgo would send one when it reads
-	// the ACK of the caller after its BYE.
-	if !connected || c.callerBye.Load() {
+	// the ACK of the caller after its BYE. The CSeq has moved once a BYE went
+	// out. A hangup that waited in vain for the ACK sent none.
+	if !connected || c.callerBye.Load() || c.a.CSEQ() != c.a.InviteRequest.CSeq().SeqNo {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
