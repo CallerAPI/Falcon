@@ -10,8 +10,20 @@ import (
 	"unicode"
 )
 
+const quoted = `"(?:\\.|[^"\\])*"`
+
 var (
-	reAngleURI = regexp.MustCompile(`(?i)<(sips?|tel):([^>]+)>`)
+	// reAddress matches a From, To or similar header that SIP switches read in
+	// one way: a URI up to the first ; or the first <URI> behind at most one
+	// quoted name. Text without quotes must end in a space when it has a colon
+	// or stands in front of quotes, because FreeSWITCH takes a:1@b<c> and
+	// a"b:1@c"<d> for one URI. Behind the address, quotes must pair and a
+	// backslash stands inside them.
+	reAddress = regexp.MustCompile(`(?is)^(?:\s*(sips?|tel):([^;<>"\s]+)\s*(?:;(?:[^"\\<]|` + quoted + `)*)?|` +
+		`(?:[^"<;:]*|(?:[^"<;]*[ \t])?(?:` + quoted + `[^"<;]*)?)<(sips?|tel):([^>]+)>(?:[^"\\]|` + quoted + `)*)$`)
+	// reFirstPAI matches two values when the first one is a URI without <>.
+	reFirstPAI = regexp.MustCompile(`(?is)^(\s*[^,<"\s]+:[^,<"]+),.*`)
+	reScheme   = regexp.MustCompile(`(?i)(sips?|tel):`)
 	reBareURI  = regexp.MustCompile(`(?i)(sips?|tel):([^;>\s]+)`)
 	reViaHop   = regexp.MustCompile(`(?i)SIP/2\.0/`)
 	reReceived = regexp.MustCompile(`(?i)[;,\s]received=([0-9a-f:.]+)`)
@@ -69,7 +81,7 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 		RequestURI:  m.RequestURI,
 		FromRaw:     m.Get("From"),
 		ToRaw:       m.Get("To"),
-		PAIRaw:      m.Get("P-Asserted-Identity"),
+		PAIRaw:      reFirstPAI.ReplaceAllString(m.Get("P-Asserted-Identity"), "$1"),
 		RPIDRaw:     m.Get("Remote-Party-ID"),
 		Contact:     m.Get("Contact"),
 		CallID:      m.Get("Call-ID"),
@@ -126,7 +138,10 @@ func uriUserHost(raw string) (user, host string) {
 // no user part names nobody. FreeSWITCH and Cisco IOS send <sip:10.0.0.5> in
 // From when a call shows no caller ID.
 func callerUserHost(raw string) (user, host string) {
-	scheme, rest := findURI(raw)
+	return splitCaller(findURI(raw))
+}
+
+func splitCaller(scheme, rest string) (user, host string) {
 	if !strings.EqualFold(scheme, "tel") && !strings.Contains(rest, "@") && isHost(rest) {
 		return "", ""
 	}
@@ -177,17 +192,24 @@ func (s Snapshot) Called() string {
 		return s.ToUser
 	}
 	rest, _, _ := strings.Cut(m[2], ":")
-	user, _ := callerUserHost(m[1] + ":" + rest)
+	user, _ := splitCaller(m[1], rest)
 	if len(user) < 7 || unicode.IsLetter(rune(rest[0])) {
 		return s.ToUser
 	}
 	return user
 }
 
-// findURI returns the scheme of the first URI in raw and the text behind it.
+// findURI returns the scheme of the address in raw and the text behind it. The
+// caller writes the display name and the parameters, and each can hold a second
+// address, such as the number of a signature. In a broken header, an address
+// counts only when it is the only one, with no quote behind it and no other
+// URI in front.
 func findURI(raw string) (scheme, rest string) {
-	for _, re := range []*regexp.Regexp{reAngleURI, reBareURI} {
-		if m := re.FindStringSubmatch(raw); len(m) == 3 {
+	if m := reAddress.FindStringSubmatch(raw); m != nil {
+		return m[1] + m[3], m[2] + m[4]
+	}
+	if at := reScheme.FindAllStringIndex(raw, 2); len(at) == 1 && at[0][0] > strings.LastIndexByte(raw, '"') && !strings.ContainsAny(raw[:at[0][0]], ":@") {
+		if m := reBareURI.FindStringSubmatch(raw); m != nil {
 			return m[1], m[2]
 		}
 	}

@@ -276,6 +276,10 @@ Fixed
   number abroad and still do not match.
 - A hidden caller ID with a parameter, such as `<sip:anonymous;x=y@host>`, is
   read as hidden.
+- Falcon reads the caller from `From`, `P-Asserted-Identity` and
+  `Remote-Party-ID` the way SIP switches do, also with an unusual display name
+  or parameter. A header with broken quotes or brackets that leaves a choice
+  between two addresses is read as a hidden caller ID.
 - The dashboard offers no block or allow rule for a caller without a digit,
   such as `anonymous`. Such a rule could not be saved.
 - The fleet hub no longer sends its members counts for hidden callers. A member

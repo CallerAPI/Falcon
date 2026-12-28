@@ -80,6 +80,11 @@ func (s *Server) onInvite(req *sip.Request, tx sip.ServerTransaction) {
 	if route != nil && route.Strip {
 		called = strings.TrimPrefix(called, route.Prefix)
 	}
+	if from := req.From(); from != nil {
+		// sipgo writes a name that came without quotes in quotes. A backslash
+		// at its end would escape the closing one.
+		from.DisplayName = strings.TrimRight(from.DisplayName, `\`)
+	}
 	sctx, cancel := context.WithTimeout(base, s.cfg.ScreenTimeout)
 	res, err := s.screen.Screen(sctx, httpapi.ScreenRequest{
 		RawSIP: req.String(), SourceIP: sourceIP(req, peer), SourcePort: int(peer.Port()),

@@ -160,6 +160,7 @@ func TestCalledReadsTheRequestURIFirst(t *testing.T) {
 		"sip:+14155550177@10.0.0.5;x=<sip:+14155550100@h>":   dialed,
 		"sip:+14155550177:secret@[2001:db8::5]:5060":         dialed,
 		"sip:[2001:db8::5]:5060":                             to,
+		"sip:+14155550177\"<x@10.0.0.5":                      dialed,
 		"sip:alice:14155550177@10.0.0.5":                     to,
 		"sip:unknown@localhost":                              to,
 		"sip:s@10.0.0.5":                                     to,
@@ -178,6 +179,65 @@ func TestCalledReadsTheRequestURIFirst(t *testing.T) {
 		if got := SnapshotFrom(m, "10.0.0.5").Called(); got != want {
 			t.Errorf("%s: %q, want %q", uri, got, want)
 		}
+	}
+}
+
+// The display name and the parameters can hold an address too. The caller
+// writes both, so they never count.
+func TestCallerIsTheAddressAndNotTheName(t *testing.T) {
+	const real, fake = "+442079460018", "+14155550100"
+	for header, want := range map[string]string{
+		`"<sip:FAKE@x>" <sip:REAL@x>;tag=1`:      real,
+		`"<tel:FAKE>"<tel:REAL>`:                 real,
+		`"a\"<sip:FAKE@x>" <sip:REAL@x>`:         real,
+		`"a\\" <sip:REAL@x>;p="<sip:FAKE@x>"`:    real,
+		`"a, <sip:FAKE@x>; b" <sip:REAL@x>`:      real,
+		`Bob "<sip:FAKE@x>" <sip:REAL@x>`:        real,
+		`sip:FAKE@x <sip:REAL@x>`:                real,
+		`sip:REAL@x;p="<sip:FAKE@x>"`:            real,
+		`Hotel:5 <sip:REAL@x>`:                   real,
+		`Smith, Bob; Sons <sip:REAL@x>`:          real,
+		`CORP\bob <sip:REAL@x>;p="1"`:            real,
+		`<sip:REAL@x>, <tel:FAKE>`:               real,
+		`Bob sip:REAL@x`:                         real,
+		`Bob <sip:REAL@x`:                        real,
+		`"5" TV" <sip:REAL@x>;tag=1`:             real,
+		`"Bob\" <sip:REAL@x>;tag=1`:              real,
+		`"<sip:FAKE@x>" <REAL@x>`:                "",
+		`"sip:FAKE@x" <REAL@x>`:                  "",
+		`"<sip:FAKE@x>" <sip:REAL@x>;p="`:        "",
+		`sip:FAKE@x;p <sip:REAL@x>`:              "",
+		`"x" <sip:REAL@x>;p=a"<sip:FAKE@x>`:      "",
+		`foo:REAL@x<sip:FAKE@x>`:                 "",
+		"foo:REAL@x\f<sip:FAKE@x>":               "",
+		`Bob"foo:REAL:1@x"<sip:FAKE@x>`:          "",
+		`\"<sip:REAL:1@x>"<sip:FAKE@x>`:          "",
+		`Bob"Jr"<sip:REAL@x>`:                    real,
+		`"" "<sip:REAL@x>" <sip:FAKE@x>`:         "",
+		`sip:FAKE@x";"<sip:REAL@x>;"`:            "",
+		`"Bob\" <sip:REAL@x>;p="<sip:FAKE@x>"`:   "",
+		`"Bob\" <sip:REAL@x>;p="<sip:FAKE@x>\""`: "",
+	} {
+		header = strings.NewReplacer("REAL", real, "FAKE", fake).Replace(header)
+		m, err := Parse("INVITE sip:10.0.0.9 SIP/2.0\r\nFrom: " + header + "\r\nP-Asserted-Identity: " + header + "\r\nRemote-Party-ID: " + header + "\r\n\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := SnapshotFrom(m, "10.0.0.5")
+		if s.FromUser != want || s.PAIUser != want || s.RPIDUser != want || s.FromAsSent() != want {
+			t.Errorf("%s: From %q, as sent %q, asserted %q, party %q, want %q", header, s.FromUser, s.FromAsSent(), s.PAIUser, s.RPIDUser, want)
+		}
+	}
+	// P-Asserted-Identity can hold two values, and the first one counts.
+	for _, second := range []string{", tel:" + fake, ",<sip:" + fake + "@x>", ` , "n" <sip:` + fake + "@x>"} {
+		m, _ := Parse("INVITE sip:10.0.0.9 SIP/2.0\r\nP-Asserted-Identity: sip:" + real + "@x" + second + "\r\n\r\n")
+		if got := SnapshotFrom(m, "10.0.0.5").PAIUser; got != real {
+			t.Errorf("second value %s: asserted %q", second, got)
+		}
+	}
+	m, _ := Parse("INVITE sip:10.0.0.9 SIP/2.0\r\nP-Asserted-Identity: foo:" + real + "@x, <sip:" + fake + "@x>\r\n\r\n")
+	if got := SnapshotFrom(m, "10.0.0.5").PAIUser; got != "" {
+		t.Errorf("first value with another scheme: asserted %q", got)
 	}
 }
 

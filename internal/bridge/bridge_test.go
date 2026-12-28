@@ -23,6 +23,7 @@ import (
 	"github.com/callerapi/falcon/internal/httpapi"
 	"github.com/callerapi/falcon/internal/media"
 	"github.com/callerapi/falcon/internal/score"
+	"github.com/callerapi/falcon/internal/sipmsg"
 	"github.com/callerapi/falcon/internal/store"
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
@@ -1705,6 +1706,36 @@ func TestBridgePassesCleanCallsBeforeAnswer(t *testing.T) {
 	case <-h.sw.legBs:
 		t.Fatal("a clean call was bridged")
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// sipgo puts a name without quotes in quotes. A backslash at its end must not
+// move the start of the address into a parameter.
+func TestBridgeScreensTheAddressOfTheCaller(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow})
+	conn, err := net.DialUDP("udp", nil, h.br.UDPAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	for i, params := range []string{"", `;p="<sip:+14155550100@x>"`, `;"<sip:+14155550100@x>`} {
+		id := "name-" + strconv.Itoa(i)
+		_, _ = conn.Write([]byte("INVITE sip:+14155550100@127.0.0.1 SIP/2.0\r\nVia: SIP/2.0/UDP " + conn.LocalAddr().String() + ";branch=z9hG4bK" + id +
+			"\r\nFrom: Bob\\ <sip:+442079460018@x>" + params + ";tag=1\r\nTo: <sip:+14155550100@x>\r\nCall-ID: " + id + "\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n"))
+		var raw string
+		waitFor(t, "the screen of "+id, 5*time.Second, func() bool {
+			h.screen.mu.Lock()
+			defer h.screen.mu.Unlock()
+			raw = h.screen.last.RawSIP
+			return strings.Contains(raw, id)
+		})
+		m, err := sipmsg.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if from := sipmsg.SnapshotFrom(m, "127.0.0.1").FromUser; from != "+442079460018" && (params == "" || from != "") {
+			t.Errorf("From is %s, caller %q", m.Get("From"), from)
+		}
 	}
 }
 

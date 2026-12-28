@@ -686,3 +686,35 @@ func itoa(n int64) string {
 func writeFile(path string, data []byte) error {
 	return writeFileMode(path, data)
 }
+
+// A signed number in the display name or in a parameter proves nothing about
+// the number that the call shows.
+func TestSignedNumberInTheNameOfAnotherCaller(t *testing.T) {
+	x5u, trust, leafKey := testSigner(t, "8181", "Gateway Eight LLC")
+	srv, _ := newTestServer(t)
+	srv.Verifier = testVerifier(trust)
+	identity := testIdentity(x5u, leafKey, "A")
+
+	const signed, other = "<sip:+14155550100@ex>", "<sip:+442079460018@ex>"
+	for _, tc := range []struct{ from, pai, want string }{
+		{`"` + other + `" ` + signed, "", shaken.VerstatPassed},
+		{`"` + signed + `" ` + other, "", shaken.VerstatFailed},
+		{`sip:+442079460018@ex;p="` + signed + `"`, "", shaken.VerstatFailed},
+		{other, `"` + signed + `" ` + other, shaken.VerstatFailed},
+		{"<sip:anonymous@ex>", `"` + signed + `" ` + other, shaken.VerstatFailed},
+		{"<sip:anonymous@ex>", "sip:+442079460018@ex, " + signed, shaken.VerstatFailed},
+		// Asterisk and sipgo write a name without quotes that ends in a
+		// backslash like this. It must not turn the parameter into the caller.
+		{`"Bob\" ` + other + `;p="` + signed + `"`, "", shaken.VerstatNone},
+	} {
+		headers := "Identity: " + identity + "\r\n"
+		if tc.pai != "" {
+			headers += "P-Asserted-Identity: " + tc.pai + "\r\n"
+		}
+		raw := strings.Replace(cleanInvite("CALLER", "Acme-SBC/1.0"), "<sip:CALLER@ex>", tc.from, 1)
+		res := screen(t, srv, "198.51.100.20", strings.Replace(raw, "Max-Forwards:", headers+"Max-Forwards:", 1))
+		if res.Signals.Verstat != tc.want || hasReason(res, "shaken_verify_failed") != (tc.want == shaken.VerstatFailed) {
+			t.Errorf("From %s, asserted %s: %s, %s at %d", tc.from, tc.pai, res.Signals.Verstat, res.Action, res.RiskScore)
+		}
+	}
+}
