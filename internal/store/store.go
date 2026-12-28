@@ -81,7 +81,7 @@ type Filter struct {
 	Fingerprint string
 	Direction   string
 	Customer    string
-	Number      string
+	Number      string // the calling or the called number, or its forms with commas
 	Q           string
 	// Verdict is blocked, flagged, allowed, or stopped. Recorded keeps calls with
 	// audio or a transcript. FAS keeps bridged calls with a false answer.

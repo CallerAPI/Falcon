@@ -99,6 +99,40 @@ func TestDirectionFilter(t *testing.T) {
 	}
 }
 
+// The number filter takes the forms of a number. A comma too many or a space
+// after one does not add the calls without a number or lose a form.
+func TestNumberFilter(t *testing.T) {
+	s, err := OpenSQLite(filepath.Join(t.TempDir(), "falcon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	for _, ev := range []Event{
+		{From: "+13125550188", To: "+14155550123", CallID: "full"},
+		{From: "+14155550123", To: "+3125550188", CallID: "ten"},
+		{To: "+14155550123", CallID: "no caller"},
+		{From: "+14155550123", CallID: "no called number"},
+	} {
+		if _, err := s.Insert(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for number, want := range map[string]int{
+		"+13125550188":               1,
+		"+13125550188,+3125550188":   2,
+		"+13125550188, +3125550188,": 2,
+		"+13125550188,,":             1,
+		",":                          0,
+		" ":                          0,
+	} {
+		got, err := s.Query(ctx, Filter{Number: number, Limit: 10})
+		if err != nil || len(got) != want {
+			t.Errorf("number %q finds %d calls, want %d (%v)", number, len(got), want, err)
+		}
+	}
+}
+
 func TestSuspectsRanksHeldCallers(t *testing.T) {
 	s, err := OpenSQLite(filepath.Join(t.TempDir(), "falcon.db"))
 	if err != nil {

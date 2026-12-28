@@ -10,10 +10,13 @@ import (
 
 func TestVariants(t *testing.T) {
 	cases := map[string][]string{
-		"(312) 555-0100":   {"3125550100", "13125550100", "+13125550100"},
-		"+1 312 555 0100":  {"3125550100", "13125550100", "+13125550100"},
-		"+44 20 7946 0000": {"442079460000", "+442079460000"},
-		"anonymous":        nil,
+		"(312) 555-0100":    {"3125550100", "+3125550100", "13125550100", "01113125550100", "+01113125550100", "+13125550100"},
+		"+1 312 555 0100":   {"3125550100", "+3125550100", "13125550100", "01113125550100", "+01113125550100", "+13125550100"},
+		"+44 20 7946 0000":  {"442079460000", "011442079460000", "+011442079460000", "+442079460000"},
+		"(+47) 91234567":    {"14791234567", "+14791234567", "4791234567", "0114791234567", "+0114791234567", "+4791234567"},
+		"+33 1 70 18 99 00": {"33170189900", "01133170189900", "+01133170189900", "+33170189900"},
+		"1001":              {"1001", "0111001", "+0111001", "+1001"},
+		"anonymous":         nil,
 	}
 	for in, want := range cases {
 		got := Variants(in)
@@ -37,7 +40,7 @@ func TestPickTheNearestCall(t *testing.T) {
 func TestAnswer(t *testing.T) {
 	at := time.Date(2026, 10, 21, 14, 3, 7, 0, time.UTC)
 	c := store.TracebackCase{Reference: "TB-2041", From: "+13125550100", To: "+14155550123", CallAt: at, WindowS: 600}
-	ev := store.Event{ReceivedAt: at.Add(2 * time.Second), SourceIP: "203.0.113.40", CallID: "a84b4c76e66710", Attest: "B", SignerSPC: "567J", SignerName: "Graystone Gateway LLC", Verstat: "TN-Validation-Passed"}
+	ev := store.Event{From: c.From, To: c.To, ReceivedAt: at.Add(2 * time.Second), SourceIP: "203.0.113.40", CallID: "a84b4c76e66710", Attest: "B", SignerSPC: "567J", SignerName: "Graystone Gateway LLC", Verstat: "TN-Validation-Passed"}
 	up := store.Upstream{ID: 1, Name: "Graystone Gateway", RMD: "RMD0000002", Contact: "noc@graystone.example"}
 
 	got := Answer(c, Found{Event: &ev, Upstream: &up, Standing: "under FCC block order DA-26-1073"})
@@ -47,6 +50,13 @@ func TestAnswer(t *testing.T) {
 		"Call-ID: a84b4c76e66710.", "STIR/SHAKEN: attestation B, signed by 567J (Graystone Gateway LLC), TN-Validation-Passed."} {
 		if !strings.Contains(got, want) {
 			t.Errorf("answer lacks %q:\n%s", want, got)
+		}
+	}
+	noTo := c
+	noTo.To = ""
+	for _, a := range []string{got, Answer(noTo, Found{Event: &ev})} {
+		if strings.Contains(a, "Our call log shows") {
+			t.Errorf("the log has the numbers of the request:\n%s", a)
 		}
 	}
 	unknown := Answer(c, Found{Event: &store.Event{ReceivedAt: at, SourceIP: "198.51.100.9"}})

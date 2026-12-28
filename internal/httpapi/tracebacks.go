@@ -45,13 +45,11 @@ func brief(ev store.Event) callBrief {
 
 func (s *Server) tracebackView(c store.TracebackCase, calls []store.Event) tracebackView {
 	v := tracebackView{TracebackCase: c, Overdue: c.Status == store.TracebackOpen && time.Now().After(c.DueAt)}
-	number := c.From
 	for _, ev := range calls {
 		v.Calls = append(v.Calls, brief(ev))
-		number = ev.From
 	}
 	window := time.Duration(c.WindowS) * time.Second
-	v.PackURL = "/v1/traceback.zip?number=" + url.QueryEscape(number) +
+	v.PackURL = "/v1/traceback.zip?number=" + url.QueryEscape(strings.Join(traceback.Variants(c.From), ",")) +
 		"&from=" + url.QueryEscape(c.CallAt.Add(-window).Format(time.RFC3339)) + "&to=" + url.QueryEscape(c.CallAt.Add(window).Format(time.RFC3339))
 	return v
 }

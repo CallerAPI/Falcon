@@ -21,8 +21,10 @@ const Deadline = 24 * time.Hour
 // clocks and request times are rarely the same second.
 const DefaultWindow = 10 * time.Minute
 
-// Variants are the forms a number can take in the call log. A North
-// American number may be stored with or without the plus and the 1.
+// Variants are the forms a number can take in the call log, the number itself
+// last. Falcon puts a plus in front of the digits a switch sends. So a North
+// American number without its 1 is stored as a plus and ten digits, and a
+// number dialed with 011 as +011 and the number.
 func Variants(number string) []string {
 	var b strings.Builder
 	for _, r := range number {
@@ -31,16 +33,20 @@ func Variants(number string) []string {
 		}
 	}
 	d := b.String()
-	switch {
-	case d == "":
+	if d == "" {
 		return nil
-	case len(d) == 10:
-		return []string{d, "1" + d, "+1" + d}
-	case len(d) == 11 && d[0] == '1':
-		return []string{d[1:], d, "+" + d}
-	default:
-		return []string{d, "+" + d}
 	}
+	var forms []string
+	if len(d) == 10 && strings.Contains(number, "+") {
+		// A number abroad, or a North American one that lost its 1.
+		forms = []string{"1" + d, "+1" + d}
+	} else if len(d) == 10 {
+		d = "1" + d
+	}
+	if len(d) == 11 && d[0] == '1' {
+		forms = []string{d[1:], "+" + d[1:]}
+	}
+	return append(forms, d, "011"+d, "+011"+d, "+"+d)
 }
 
 // Pick returns the call nearest the requested time.
@@ -90,6 +96,16 @@ func Answer(c store.TracebackCase, f Found) string {
 		return b.String()
 	}
 	ev := f.Event
+	var logged []string
+	if ev.From != c.From {
+		logged = append(logged, "the calling number as "+ev.From)
+	}
+	if c.To != "" && ev.To != c.To {
+		logged = append(logged, "the called number as "+ev.To)
+	}
+	if len(logged) > 0 {
+		fmt.Fprintf(&b, "Our call log shows %s.\n", strings.Join(logged, " and "))
+	}
 	if ev.Direction == "outbound" {
 		who := "a customer"
 		if ev.Customer != "" {

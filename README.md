@@ -1302,6 +1302,12 @@ the portal, mark the case answered, and keep the pack. A call your own
 customer sent is answered with that customer. The called number never
 leaves this host.
 
+A switch can send a number without its `1`, or with `011` in front. Falcon
+finds these calls too, and the answer shows the number as the call log has
+it, such as `+3125550188`. A number abroad can have the same ten digits, so
+look at the INVITE in the pack before you send that answer. Write a number
+abroad with its `+`.
+
 Each open case is on the Overview with the time left. Six hours before the
 deadline it turns critical.
 
@@ -1325,8 +1331,8 @@ for: `events.csv`, `events.json`, one raw INVITE per call under `sip/`, the
 signer certificate chains still in the verifier cache under
 `certificates/`, `summary.json`, and a `README.txt` that explains every
 column. Threats, Signers has a `Traceback` button per signer, and the call
-view has one for the calling number. The export is written to the audit
-log.
+view has one for the calling number. `number=` can hold several forms of a
+number with commas between them. The export is written to the audit log.
 
 ## Storage
 

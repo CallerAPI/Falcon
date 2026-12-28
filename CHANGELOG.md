@@ -174,6 +174,13 @@ Fixed
 - A call without a called number, such as one to `urn:service:sos`, no longer
   counts as one more called number. That goes for `distinct_callees` in the
   webhook and for the callers on the Overview and in Threats.
+- A traceback request finds a call when the switch sent the calling or the
+  called number as ten digits or with `011`, and a call from a number abroad
+  that has ten digits. Before, the answer said that there is no record of the
+  call. The answer shows the number as the call log has it when the request
+  names it in another form, and the pack holds each form. An answer that is
+  already written does not change: if it says that there is no record, log the
+  request again while the call is still in the database.
 - `PUT /v1/alerts/settings` refuses an `alert_customer_reject_pct` below 0 or
   above 100000, like the other limits. Before, a negative value turned the
   customer alert off without an error. To turn it off, set 0. If a negative

@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -103,6 +105,56 @@ func TestTracebackFindsTheCallAndNamesTheUpstream(t *testing.T) {
 	w = do(t, srv, http.MethodGet, "/v1/upstreams/report.csv?month="+month, nil)
 	if w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), "upstream,rmd_number,frn,fcc_standing,calls") || !strings.Contains(w.Body.String(), "Graystone,RMD0000002") {
 		t.Fatalf("csv %d:\n%s", w.Code, w.Body.String())
+	}
+}
+
+// A switch can leave out the 1 or put 011 in front. The request still finds
+// the call, the answer shows the number as the log has it, and the pack holds
+// the calls from and to each form.
+func TestTracebackFindsEachFormOfANumber(t *testing.T) {
+	const from, to = "+13125550188", "+14155550123"
+	for _, c := range []struct{ from, to, ask, logged string }{
+		{"13125550188", to, from, ""},
+		{"3125550188", to, from, "the calling number as +3125550188."},
+		{from, "4155550123", from, "the called number as +4155550123."},
+		{"3125550188", "4155550123", "312-555-0188", "the calling number as +3125550188 and the called number as +4155550123."},
+		{"01113125550188", to, from, "the calling number as +01113125550188."},
+		{"+4791234567", to, "+4791234567", ""},
+		{"+14791234567", to, "+4791234567", "the calling number as +14791234567."},
+	} {
+		srv, db := newTestServer(t)
+		screen(t, srv, "203.0.113.40", inviteTo(c.from, c.to, "named"))
+		screen(t, srv, "203.0.113.40", inviteTo(c.ask, "+14155550199", "same caller"))
+		screen(t, srv, "203.0.113.40", inviteTo("+12125550100", c.ask, "call back"))
+		screen(t, srv, "203.0.113.40", inviteTo("+12125550100", c.to, "other caller"))
+		waitEvents(t, db, 4)
+		w := do(t, srv, http.MethodPost, "/v1/tracebacks", map[string]any{"from": c.ask, "to": to, "call_at": time.Now().UTC().Format(time.RFC3339)})
+		var got tracebackView
+		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		if len(got.Calls) != 1 || got.Calls[0].CallID != "named" {
+			t.Errorf("%s to %s, asked as %s: calls %+v", c.from, c.to, c.ask, got.Calls)
+		}
+		if _, logged, _ := strings.Cut(got.Answer, "Our call log shows "); !strings.HasPrefix(logged, c.logged) || c.logged == "" && logged != "" {
+			t.Errorf("%s to %s, asked as %s, want the log to show %q:\n%s", c.from, c.to, c.ask, c.logged, got.Answer)
+		}
+		var list struct {
+			Data []tracebackView `json:"data"`
+		}
+		_ = json.Unmarshal(do(t, srv, http.MethodGet, "/v1/tracebacks", nil).Body.Bytes(), &list)
+		w = do(t, srv, http.MethodGet, list.Data[0].PackURL, nil)
+		zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		for _, f := range zr.File {
+			if strings.HasPrefix(f.Name, "sip/") {
+				calls++
+			}
+		}
+		if calls != 3 {
+			t.Errorf("%s to %s, asked as %s: %d calls in the pack, want 3", c.from, c.to, c.ask, calls)
+		}
 	}
 }
 

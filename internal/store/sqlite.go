@@ -501,8 +501,13 @@ func whereFor(f Filter) ([]string, []any) {
 		args = append(args, f.Customer)
 	}
 	if f.Number != "" {
-		where = append(where, "(from_num = ? OR to_num = ?)")
-		args = append(args, f.Number, f.Number)
+		// An empty form would find the calls that have no number.
+		forms := strings.FieldsFunc(f.Number, func(r rune) bool { return r == ',' || r == ' ' })
+		in := " IN (" + placeholders(len(forms)) + ")"
+		where = append(where, "(from_num"+in+" OR to_num"+in+")")
+		for _, v := range append(forms, forms...) {
+			args = append(args, v)
+		}
 	}
 	if q := strings.TrimSpace(f.Q); q != "" {
 		like := "%" + q + "%"
