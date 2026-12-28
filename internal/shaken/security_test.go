@@ -51,7 +51,7 @@ func TestFetchLimiterThrottlesUniqueURLs(t *testing.T) {
 	passed, throttled := 0, 0
 	for i := 0; i < 6; i++ {
 		id := p.passport(t, srv.URL+"/c"+string(rune('a'+i))+".pem", "A", "14155550100", "15551212", time.Now().Unix())
-		r := v.Verify(context.Background(), id, "+14155550100", "")
+		r := v.Verify(context.Background(), id, "+14155550100", "15551212")
 		switch {
 		case r.Verstat == VerstatPassed:
 			passed++

@@ -26,6 +26,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -198,10 +199,11 @@ func New(trust *TrustStore, opts Options) *Verifier {
 	}
 }
 
-// Verify checks one Identity header value. fromTN and toTN are the E.164
-// numbers the SIP message carries. An empty fromTN means the caller is hidden:
-// no number is validated, so the result is No-TN-Validation at best.
-func (v *Verifier) Verify(ctx context.Context, identity, fromTN, toTN string) Result {
+// Verify checks one Identity header value. fromTN and called are the numbers
+// of the SIP message. An empty fromTN means the caller is hidden: no number is
+// validated, so the result is No-TN-Validation at best. The same goes for a
+// signature that does not name the called number.
+func (v *Verifier) Verify(ctx context.Context, identity, fromTN, called string) Result {
 	start := v.Now()
 	r := Result{Verstat: VerstatNone}
 	defer func() { r.Latency = v.Now().Sub(start).Milliseconds() }()
@@ -246,7 +248,8 @@ func (v *Verifier) Verify(ctx context.Context, identity, fromTN, toTN string) Re
 			TN string `json:"tn"`
 		} `json:"orig"`
 		Dest struct {
-			TN []string `json:"tn"`
+			TN  []string `json:"tn"`
+			URI []string `json:"uri"`
 		} `json:"dest"`
 	}
 	if json.Unmarshal(payloadRaw, &body) != nil {
@@ -278,13 +281,11 @@ func (v *Verifier) Verify(ctx context.Context, identity, fromTN, toTN string) Re
 	if fromTN != "" && r.OrigTN != "" {
 		r.OrigMatch = digits(fromTN) == r.OrigTN
 	}
-	if toTN != "" && len(r.DestTN) > 0 {
-		want := digits(toTN)
-		for _, d := range r.DestTN {
-			if d == want {
-				r.DestMatch = true
-			}
-		}
+	// An emergency call goes to a service URN. It has no called number, or a
+	// short one such as 911.
+	r.DestMatch = len(digits(called)) <= 3 && slices.Contains(body.Dest.URI, "urn:service:sos")
+	for _, d := range r.DestTN {
+		r.DestMatch = r.DestMatch || sameNumber(d, called)
 	}
 
 	// Anything below here can fail the call. Everything above only
@@ -329,10 +330,12 @@ func (v *Verifier) Verify(ctx context.Context, identity, fromTN, toTN string) Re
 		r.Errors = append(r.Errors, "signature does not verify with the x5u certificate")
 	}
 	v.checkCertificate(&r, chain, now)
-	if r.IAT > 0 && !r.Fresh {
+	if r.IAT <= 0 {
+		r.Errors = append(r.Errors, "no iat claim")
+	} else if !r.Fresh {
 		r.Errors = append(r.Errors, fmt.Sprintf("iat is %ds from now", now.Unix()-r.IAT))
 	}
-	sound := r.Signature && r.CertValid && r.Chain && !r.Revoked && (r.IAT == 0 || r.Fresh)
+	sound := r.Signature && r.CertValid && r.Chain && !r.Revoked && r.Fresh
 	switch {
 	case fromTN == "":
 		// RFC 8224 6.2.4: the orig claim alone never names the caller, or a
@@ -341,8 +344,15 @@ func (v *Verifier) Verify(ctx context.Context, identity, fromTN, toTN string) Re
 		if sound {
 			r.Verstat = VerstatNone
 		}
-	case r.OrigTN != "" && !r.OrigMatch:
+	case !r.OrigMatch:
 		r.Errors = append(r.Errors, "orig tn does not match the calling number")
+	case !r.DestMatch:
+		// Copied from another call, or forwarded by a switch that writes the
+		// new number in To as well (RFC 8946 4.2). Nothing tells them apart.
+		r.Errors = append(r.Errors, "dest tn does not match the called number")
+		if sound {
+			r.Verstat = VerstatNone
+		}
 	case sound:
 		r.Verstat = VerstatPassed
 	}
@@ -660,6 +670,14 @@ func digits(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// sameNumber compares the last ten digits. A switch can drop the country code,
+// write a national zero, or put a tech prefix in front of a called number.
+func sameNumber(a, b string) bool {
+	a, b = strings.TrimLeft(digits(a), "0"), strings.TrimLeft(digits(b), "0")
+	n := min(len(a), len(b), 10)
+	return n >= 7 && a[len(a)-n:] == b[len(b)-n:] || n > 0 && a == b
 }
 
 func firstNonEmpty(vals ...string) string {

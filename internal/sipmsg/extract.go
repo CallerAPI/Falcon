@@ -138,6 +138,24 @@ func (s Snapshot) FromAsSent() string {
 	return strings.TrimPrefix(s.FromUser, "+")
 }
 
+// Called is the number the call goes to. That is the Request-URI, because a
+// copied or forwarded call can still have the first number in To. To counts
+// when the Request-URI has an extension, an account name, or no user part.
+// Nothing behind the number is read: a copy can put the signed number in the
+// password or in a second URI.
+func (s Snapshot) Called() string {
+	m := reBareURI.FindStringSubmatch(s.RequestURI)
+	if m == nil {
+		return s.ToUser
+	}
+	rest, _, _ := strings.Cut(m[2], ":")
+	user, _ := callerUserHost(m[1] + ":" + rest)
+	if len(user) < 7 || unicode.IsLetter(rune(rest[0])) {
+		return s.ToUser
+	}
+	return user
+}
+
 // findURI returns the scheme of the first URI in raw and the text behind it.
 func findURI(raw string) (scheme, rest string) {
 	for _, re := range []*regexp.Regexp{reAngleURI, reBareURI} {

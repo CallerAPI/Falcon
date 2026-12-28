@@ -947,9 +947,16 @@ both on a timer. Each screened Identity header gets a `verstat`:
 
 | Verstat | Meaning |
 | --- | --- |
-| `TN-Validation-Passed` | Signature, chain, validity, CRL, freshness, and orig all check out. |
+| `TN-Validation-Passed` | Signature, chain, validity, CRL, freshness, orig, and dest all check out. |
 | `TN-Validation-Failed` | At least one check failed. The reasons say which. |
-| `No-TN-Validation` | No Identity header, the certificate could not be fetched in time, or the caller ID is hidden and `P-Asserted-Identity` has no number to compare with the signed one. |
+| `No-TN-Validation` | No Identity header, the certificate could not be fetched in time, the caller ID is hidden and `P-Asserted-Identity` has no number to compare with the signed one, or the signature names another called number. |
+
+Falcon compares the signed called number with the Request-URI, or with `To`
+when the Request-URI holds no number. The country code, a national zero, and a
+tech prefix may differ. A forwarded call looks the same as a signature copied
+from another call, and so does a toll-free number that was changed to its
+routing number. Such a call does not fail. It gets `No-TN-Validation` and 10
+points. If your switch changes the called number, let it ask Falcon first.
 
 The switch never waits on a cold cache. A fetch that misses the per-call
 budget (`FALCON_SHAKEN_BUDGET`, default 400 ms) returns `No-TN-Validation`

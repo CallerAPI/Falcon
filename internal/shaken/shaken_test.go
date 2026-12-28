@@ -77,11 +77,16 @@ func newPKI(t *testing.T, spc string) *testPKI {
 
 func (p *testPKI) passport(t *testing.T, x5u, attest, orig, dest string, iat int64) string {
 	t.Helper()
-	hdr, _ := json.Marshal(map[string]string{"alg": "ES256", "ppt": "shaken", "typ": "passport", "x5u": x5u})
-	body, _ := json.Marshal(map[string]any{
+	return p.sign(t, x5u, map[string]any{
 		"attest": attest, "origid": "00000000-0000-0000-0000-000000000001", "iat": iat,
 		"orig": map[string]string{"tn": orig}, "dest": map[string][]string{"tn": {dest}},
 	})
+}
+
+func (p *testPKI) sign(t *testing.T, x5u string, claims map[string]any) string {
+	t.Helper()
+	hdr, _ := json.Marshal(map[string]string{"alg": "ES256", "ppt": "shaken", "typ": "passport", "x5u": x5u})
+	body, _ := json.Marshal(claims)
 	enc := base64.RawURLEncoding
 	signingInput := enc.EncodeToString(hdr) + "." + enc.EncodeToString(body)
 	sum := sha256.Sum256([]byte(signingInput))
@@ -240,6 +245,75 @@ func TestVerifyWithoutACallingNumber(t *testing.T) {
 	}
 }
 
+// A signature counts for the called number it names and for no other. A
+// forwarded call looks the same as a copied signature, so it never fails.
+func TestVerifyComparesTheCalledNumber(t *testing.T) {
+	p := newPKI(t, "1234")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(p.chainPEM) }))
+	defer srv.Close()
+	v := newVerifier(trustWithRoot(p))
+	now := time.Now().Unix()
+	const caller, us, uk, fr = "13125550188", "14155550100", "442079460018", "33199001234"
+	tn := func(numbers ...string) map[string][]string { return map[string][]string{"tn": numbers} }
+	sos := map[string][]string{"uri": {"urn:service:sos"}}
+
+	for _, tc := range []struct {
+		name   string
+		dest   any
+		called string
+		want   string
+	}{
+		{"same number", tn(us), "+" + us, VerstatPassed},
+		{"other number", tn(us), "+14155550177", VerstatNone},
+		{"other area code", tn(us), "+12125550100", VerstatNone},
+		{"no country code", tn(us), "4155550100", VerstatPassed},
+		{"tech prefix", tn(us), "9991#" + us, VerstatPassed},
+		{"tech prefix, no country code", tn(us), "88024155550100", VerstatPassed},
+		{"international prefix", tn(uk), "011" + uk, VerstatPassed},
+		{"national zero", tn(fr), "0199001234", VerstatPassed},
+		{"visual separators in the claim", tn("+1 (415) 555-0100"), us, VerstatPassed},
+		{"first of two numbers", tn(us, uk), us, VerstatPassed},
+		{"second of two numbers", tn(uk, us), us, VerstatPassed},
+		{"none of two numbers", tn(uk, us), "14155550177", VerstatNone},
+		{"service number", tn("911"), "911", VerstatPassed},
+		{"other service number", tn("911"), "988", VerstatNone},
+		{"end of a number is no match", tn("911"), "14155550911", VerstatNone},
+		{"extension", tn(us), "0100", VerstatNone},
+		{"name", tn(us), "alice", VerstatNone},
+		{"no called number", tn(us), "", VerstatNone},
+		{"empty claim", tn(), "", VerstatNone},
+		{"empty number", tn(""), "", VerstatNone},
+		{"no claim", nil, us, VerstatNone},
+		{"emergency", sos, "", VerstatPassed},
+		{"emergency, 911 in To", sos, "911", VerstatPassed},
+		{"emergency, copied to a number", sos, us, VerstatNone},
+		{"other address", map[string][]string{"uri": {"sip:alice@example.com"}}, "", VerstatNone},
+	} {
+		id := p.sign(t, srv.URL, map[string]any{"attest": "A", "iat": now, "orig": map[string]string{"tn": caller}, "dest": tc.dest})
+		r := v.Verify(context.Background(), id, "+"+caller, tc.called)
+		if r.Verstat != tc.want || r.DestMatch != (tc.want == VerstatPassed) {
+			t.Errorf("%s: %s, match %v, want %s, errors %v", tc.name, r.Verstat, r.DestMatch, tc.want, r.Errors)
+		}
+		if said := strings.Contains(strings.Join(r.Errors, " "), "dest tn does not match"); said == r.DestMatch {
+			t.Errorf("%s: errors %v", tc.name, r.Errors)
+		}
+	}
+
+	// Another fault still fails, and a missing claim is a fault.
+	orig, dest := map[string]string{"tn": caller}, tn(us)
+	for name, claims := range map[string]map[string]any{
+		"old, other number":          {"iat": now - 600, "orig": orig, "dest": tn(uk)},
+		"other caller, other number": {"iat": now, "orig": map[string]string{"tn": fr}, "dest": tn(uk)},
+		"no iat":                     {"orig": orig, "dest": dest},
+		"no orig":                    {"iat": now, "dest": dest},
+		"orig is no number":          {"iat": now, "orig": map[string]string{"uri": "sip:alice@example.com"}, "dest": dest},
+	} {
+		if r := v.Verify(context.Background(), p.sign(t, srv.URL, claims), "+"+caller, us); r.Verstat != VerstatFailed || len(r.Errors) == 0 {
+			t.Errorf("%s: %s, errors %v", name, r.Verstat, r.Errors)
+		}
+	}
+}
+
 func TestVerifyRevokedSerial(t *testing.T) {
 	p := newPKI(t, "1234")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(p.chainPEM) }))
@@ -279,7 +353,7 @@ func TestColdCacheRespectsBudgetThenWarms(t *testing.T) {
 	close(release)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		r = v.Verify(context.Background(), id, "+14155550100", "")
+		r = v.Verify(context.Background(), id, "+14155550100", "15551212")
 		if r.Verstat == VerstatPassed {
 			return
 		}

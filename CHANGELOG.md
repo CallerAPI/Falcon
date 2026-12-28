@@ -259,6 +259,15 @@ Fixed
   still fails.
 - Upgrade note: such a call gets the 10 points of `shaken_unverifiable`, not
   the 45 of `shaken_verify_failed`. With no user part in From it got none.
+- A signature counts only for the called number it names. Before, a caller ID
+  copied with its signature to a call for any other number passed for 60
+  seconds. Now such a call gets `No-TN-Validation`. A signature with no time
+  (`iat`) or no calling number (`orig`) fails. Before, both passed, and one
+  with no time never got old.
+- Upgrade note: a signed call that was forwarded, or whose called number was
+  changed before the switch asked Falcon, looks the same as such a copy. It
+  now gets the 10 points of `shaken_unverifiable`. Before, it got none. A
+  missing country code or a tech prefix makes no difference.
 - A hidden caller ID with a parameter, such as `<sip:anonymous;x=y@host>`, is
   read as hidden.
 - The dashboard offers no block or allow rule for a caller without a digit,

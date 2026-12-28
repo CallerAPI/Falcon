@@ -145,6 +145,42 @@ func TestEmptyRejected(t *testing.T) {
 	}
 }
 
+func TestCalledReadsTheRequestURIFirst(t *testing.T) {
+	const to, dialed = "+14155550100", "+14155550177"
+	for uri, want := range map[string]string{
+		"sip:+14155550177@10.0.0.5:5060;transport=udp":       dialed,
+		"<sip:+14155550177@10.0.0.5>":                        dialed,
+		"sip:+1.415.555.0177@10.0.0.5":                       dialed,
+		"sip:+14155550177;npdi=yes;rn=+14155559999@10.0.0.5": dialed,
+		"tel:+14155550177;phone-context=+1":                  dialed,
+		"sip:4155550177@localhost":                           "+4155550177",
+		"sip:9991%2314155550177@10.0.0.5":                    "99912314155550177",
+		"sip:%2B14155550177@10.0.0.5":                        "+214155550177",
+		"sip:+14155550177:14155550100@10.0.0.5":              dialed,
+		"sip:+14155550177@10.0.0.5;x=<sip:+14155550100@h>":   dialed,
+		"sip:+14155550177:secret@[2001:db8::5]:5060":         dialed,
+		"sip:[2001:db8::5]:5060":                             to,
+		"sip:alice:14155550177@10.0.0.5":                     to,
+		"sip:unknown@localhost":                              to,
+		"sip:s@10.0.0.5":                                     to,
+		"sip:1001@10.0.0.5":                                  to,
+		"sip:acct93828172@10.0.0.5":                          to,
+		"sip:10.0.0.5:5060;transport=udp":                    to,
+		"sip:pbx.example;lr":                                 to,
+		"sip:@10.0.0.5":                                      to,
+		"urn:service:sos":                                    to,
+		"*":                                                  to,
+	} {
+		m, err := Parse("INVITE " + uri + " SIP/2.0\r\nTo: <sip:" + to + "@pbx.example>\r\n\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := SnapshotFrom(m, "10.0.0.5").Called(); got != want {
+			t.Errorf("%s: %q, want %q", uri, got, want)
+		}
+	}
+}
+
 // A URI with a host and no user part names no caller. The called side keeps
 // that text, because the telemetry redaction looks for it.
 func TestCallerWithoutAUserPart(t *testing.T) {

@@ -41,7 +41,7 @@ var plainReasons = map[string]string{
 	"shaken_invalid":             "The STIR/SHAKEN header is malformed.",
 	"shaken_cert_revoked":        "The signing certificate is revoked.",
 	"shaken_orig_mismatch":       "The signed caller ID does not match the caller ID shown.",
-	"shaken_unverifiable":        "The signed caller ID could not be checked.",
+	"shaken_unverifiable":        "The signature does not confirm this call.",
 	"shaken_iat_stale":           "The signature is too old.",
 	"shaken_iat_future":          "The signature is dated in the future.",
 	"network_signer":             "Other Falcon installs see bad traffic from this signer.",

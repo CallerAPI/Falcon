@@ -102,7 +102,7 @@
     honeypot_target: "Called an unassigned number", scanner_user_agent: "SIP scanner software", source_invite_flood: "Burst of calls from one source",
     from_invite_flood: "Burst of calls from one number", source_dest_scan: "Scans many destinations", missing_identity: "No STIR/SHAKEN signature",
     shaken_attest_c: "Attestation C", shaken_attest_b: "Attestation B", shaken_verify_failed: "Signature failed", shaken_invalid: "Malformed signature",
-    shaken_cert_revoked: "Revoked certificate", shaken_orig_mismatch: "Signed caller ID differs", shaken_unverifiable: "Signed caller ID not checkable",
+    shaken_cert_revoked: "Revoked certificate", shaken_orig_mismatch: "Signed caller ID differs", shaken_unverifiable: "Signature does not confirm the call",
     network_signer: "Bad signer on the network", network_fingerprint: "Bad dialer on the network", premium_rate_dest: "Premium-rate destination",
     invalid_from_number: "Invalid caller ID", synthetic_from: "Made-up caller ID", from_equals_to: "Caller ID equals the called number",
     privacy_id_spoof: "Hidden caller ID", anonymous_from_no_pai: "Anonymous, no network identity", invite_no_sdp: "No audio offer",
@@ -712,7 +712,7 @@
       if (sh.source === "switch") {
         checks = '<p class="muted small" style="margin:12px 0 0">The switch signs this call after Falcon screens it' + (sh.attest ? " with attestation " + esc(sh.attest) : "") + ". Falcon did not check a signature.</p>";
       } else if (sh.present) {
-        const c = [["Signature verifies", sh.signature_ok, sh.pending], ["Certificate chains to a trusted CA", sh.chain_trusted, sh.pending], ["Certificate not revoked", !sh.revoked, sh.pending], ["Signed caller ID matches", sh.orig_matches_from, !sh.orig_tn || (sh.signature_ok && sh.verstat === "No-TN-Validation")], ["Signature is fresh", sh.fresh, !sh.iat]];
+        const c = [["Signature verifies", sh.signature_ok, sh.pending], ["Certificate chains to a trusted CA", sh.chain_trusted, sh.pending], ["Certificate not revoked", !sh.revoked, sh.pending], ["Signed caller ID matches", sh.orig_matches_from, !sh.orig_matches_from && (!sh.orig_tn || (sh.signature_ok && sh.verstat === "No-TN-Validation"))], ["Signed called number matches", sh.dest_matches_to, !sh.dest_matches_to && sh.verstat === "TN-Validation-Passed"], ["Signature is fresh", sh.fresh]];
         checks = '<div class="check">' + c.map(([l, ok, na]) => '<div class="' + (na ? "na" : ok ? "ok" : "bad") + '"><span class="m">' + (na ? "-" : ok ? "✓" : "✕") + "</span><span>" + esc(l) + "</span></div>").join("") + "</div>";
       }
       return '<details class="tech"><summary>Technical details</summary><dl class="kv">' + rows.map((r) => "<dt>" + esc(r[0]) + "</dt><dd>" + esc(r[1]) + "</dd>").join("") + "</dl>" + checks + (ev.raw_sip ? "<pre>" + esc(ev.raw_sip) + "</pre>" : "") + "</details>";

@@ -255,7 +255,7 @@ func (s *Server) enrich(ctx context.Context, snap sipmsg.Snapshot) (score.Enrich
 		if score.IsAnonymous(from) {
 			from = ""
 		}
-		res := s.Verifier.Verify(ctx, snap.Identity.Raw, from, snap.ToUser)
+		res := s.Verifier.Verify(ctx, snap.Identity.Raw, from, snap.Called())
 		verification = &res
 		en.Shaken = &score.Shaken{
 			Verstat:    res.Verstat,

@@ -441,6 +441,34 @@ func TestSignedCallWithAHiddenCaller(t *testing.T) {
 	}
 }
 
+// A caller ID and its signature, copied to a call for another number. The copy
+// can keep the first number in To, so the Request-URI decides.
+func TestSignatureCopiedToAnotherCalledNumber(t *testing.T) {
+	x5u, trust, leafKey := testSigner(t, "8181", "Gateway Eight LLC")
+	srv, _ := newTestServer(t)
+	srv.Verifier = testVerifier(trust)
+	identity := testIdentity(x5u, leafKey, "A")
+
+	const signed, third = "sip:+15551212@ex", "sip:+15551299@ex"
+	for _, tc := range []struct{ uri, to, want string }{
+		{signed, signed, shaken.VerstatPassed},
+		{third, third, shaken.VerstatNone},
+		{third, signed, shaken.VerstatNone},
+		{signed, third, shaken.VerstatPassed},
+		{"sip:s@ex", signed, shaken.VerstatPassed},
+		{"sip:s@ex", third, shaken.VerstatNone},
+	} {
+		raw := strings.Replace(cleanInvite("+14155550100", "Acme-SBC/1.0"), "Max-Forwards:", "Identity: "+identity+"\r\nMax-Forwards:", 1)
+		raw = strings.Replace(raw, "INVITE "+signed, "INVITE "+tc.uri, 1)
+		raw = strings.Replace(raw, "To: <"+signed, "To: <"+tc.to, 1)
+		res := screen(t, srv, "198.51.100.20", raw)
+		if res.Signals.Verstat != tc.want || res.Action != score.ActionAllow || hasReason(res, "shaken_verify_failed") ||
+			hasReason(res, "shaken_unverifiable") != (tc.want == shaken.VerstatNone) {
+			t.Errorf("Request-URI %s, To %s: %s, %s, reasons %+v", tc.uri, tc.to, res.Signals.Verstat, res.Action, res.Reasons)
+		}
+	}
+}
+
 func TestScreenVerifiesPassportAndDeniesBySigner(t *testing.T) {
 	x5u, trust, leafKey := testSigner(t, "8181", "Gateway Eight LLC")
 	srv, db := newTestServer(t)
