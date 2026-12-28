@@ -1351,10 +1351,15 @@ decision stays. Both are editable at runtime from Settings or
 Recordings have their own window, described under the call bridge.
 
 If you set S3 variables, Falcon writes JSONL objects to your bucket. That path
-is your storage.
+is your storage. Set `FALCON_S3_REGION` to the region of the bucket, such as
+`us-east-1`. The default is `auto`, and a server that expects another region
+refuses every file. The log then has a line with `falcon export s3:`, and the
+calls wait.
 
-Telemetry to CallerAPI is separate from both and is described above. It is
-redacted; the S3 export is not, because that bucket is yours.
+Telemetry to CallerAPI is described above. It is redacted; the S3 export is
+not, because that bucket is yours. With telemetry on, both go out together. If
+this host can not reach CallerAPI, set `FALCON_SHARE=false`, or the export stays
+at the first calls and writes them again.
 
 ## Business Caller ID
 

@@ -37,6 +37,15 @@ func TestTrunkIsTheDefaultProfile(t *testing.T) {
 	}
 }
 
+// The install id follows the prefix after a slash. MinIO refuses a name with
+// two slashes in a row.
+func TestS3PrefixHasNoOuterSlash(t *testing.T) {
+	t.Setenv("FALCON_S3_PREFIX", "/calls/eu/")
+	if p := Load().S3Prefix; p != "calls/eu" {
+		t.Fatalf("prefix = %q", p)
+	}
+}
+
 func TestCheckToken(t *testing.T) {
 	strong := "0123456789abcdef0123456789abcdef"
 	cases := []struct {

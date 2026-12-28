@@ -302,7 +302,7 @@ func Load() Config {
 		S3Region:    env("FALCON_S3_REGION", "auto"),
 		S3AccessKey: env("FALCON_S3_ACCESS_KEY", ""),
 		S3SecretKey: env("FALCON_S3_SECRET_KEY", ""),
-		S3Prefix:    env("FALCON_S3_PREFIX", "falcon"),
+		S3Prefix:    strings.Trim(env("FALCON_S3_PREFIX", "falcon"), "/"),
 
 		CallerAPIKey:    firstNonEmpty(os.Getenv("CALLERAPI_API_KEY"), os.Getenv("FALCON_CALLERAPI_KEY")),
 		CallerAPIBase:   strings.TrimRight(env("CALLERAPI_API_BASE", "https://api.callerapi.com"), "/"),

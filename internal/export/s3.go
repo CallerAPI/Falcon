@@ -46,9 +46,11 @@ func (s *S3) Put(ctx context.Context, key string, body []byte, contentType strin
 		object += "/"
 	}
 	object += strings.TrimLeft(key, "/")
-	reqURL := fmt.Sprintf("%s/%s/%s", endpoint, s.Bucket, object)
+	// AWS signs the path with every byte escaped except letters, digits, "-._~"
+	// and the slash. The request carries the same text.
+	canonicalURI := "/" + strings.NewReplacer("+", "%20", "%2F", "/").Replace(url.QueryEscape(s.Bucket+"/"+object))
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, reqURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint+canonicalURI, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -61,7 +63,6 @@ func (s *S3) Put(ctx context.Context, key string, body []byte, contentType strin
 	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	req.Header.Set("X-Amz-Date", amzDate)
 
-	canonicalURI := "/" + s.Bucket + "/" + object
 	canonicalHeaders := "content-type:" + contentType + "\n" +
 		"host:" + u.Host + "\n" +
 		"x-amz-content-sha256:" + payloadHash + "\n" +

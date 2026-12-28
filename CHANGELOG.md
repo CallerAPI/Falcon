@@ -336,6 +336,29 @@ Fixed
   bucket without versioning may miss calls from busy times, with more than 100
   calls in 30 seconds, and calls that waited for the end of an outage. The name
   still starts with the time and now has a random part before `.jsonl`.
+- The S3 export works with a server that checks the signed path of a file.
+  Before, Falcon signed the `=` in `dt=` and `hour=` as it is and not as `%3D`,
+  so such a server refused every file and the calls waited. The log then has
+  `falcon export s3:` with `403 Forbidden` every 30 seconds. We tested SeaweedFS
+  4.59, MinIO (source of 12 February 2026) and Versity S3 Gateway 1.12.0. Each
+  refused every file before and takes them now.
+- Upgrade note: the calls that waited go to the bucket after the first start,
+  up to 5,000 every 30 seconds. In our test 12,499 calls took one minute and 125
+  files. The folder is the hour of the upload, and `received_at` in each line is
+  the time of the call. Calls older than `FALCON_RETENTION_DAYS` (default 30) are
+  gone. Calls older than `FALCON_RAW_SIP_RETENTION_DAYS` (default 7) come without
+  the SIP message.
+- Upgrade note: with telemetry on, the redacted events of these calls go to
+  CallerAPI at the same time. When CallerAPI asks Falcon to slow down, the export
+  waits too, and after each wait up to 100 calls are in the bucket twice, so
+  count each `id` once. The same test then took 2.5 to 4 minutes, with one or
+  two waits. If the host can not reach CallerAPI, set `FALCON_SHARE=false`
+  before the upgrade, or the export stays at the first calls and writes them
+  again. With `FALCON_SHARE=false` nothing goes to CallerAPI and the export does
+  not wait for it.
+- `FALCON_S3_PREFIX` can hold a space, a plus, a percent sign, a question mark or
+  a letter with an accent. A slash at its end is left out. MinIO refused every
+  file with `falcon/`.
 - `/metrics` has three new counters: `falcon_sip_datagrams_dropped_total`
   (datagrams that the input check drops before parsing),
   `falcon_sip_parse_failures_total` (messages that do not parse, also the
