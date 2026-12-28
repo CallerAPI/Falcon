@@ -295,7 +295,8 @@ func (q *Queue) putS3(ctx context.Context, events []store.Event) error {
 			return err
 		}
 	}
-	now := time.Now().UTC()
-	key := now.Format("dt=2006-01-02/hour=15/") + now.Format("20060102T150405") + ".jsonl"
+	now := q.clock().UTC()
+	// One tick writes several files in the same second.
+	key := now.Format("dt=2006-01-02/hour=15/") + now.Format("20060102T150405") + fmt.Sprintf("-%016x.jsonl", rand.Uint64())
 	return q.S3.Put(ctx, key, buf.Bytes(), "application/x-ndjson")
 }

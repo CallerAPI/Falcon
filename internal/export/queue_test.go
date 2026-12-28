@@ -1,13 +1,16 @@
 package export
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -68,6 +71,47 @@ func TestDrainClearsABacklogInOneTick(t *testing.T) {
 	q.drain(ctx)
 	if calls.Load() != 1 {
 		t.Fatalf("a failing upstream must be tried once per tick, got %d", calls.Load())
+	}
+}
+
+// One tick writes the files of a backlog in the same second. A bucket without
+// versioning keeps only the last file of each name.
+func TestBacklogKeepsEachS3File(t *testing.T) {
+	files := map[string][]byte{}
+	bucket := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		files[r.URL.Path], _ = io.ReadAll(r.Body)
+	}))
+	defer bucket.Close()
+	q, db, _ := splitQueue(t, &collector{})
+	q.CallerAPI = nil
+	q.S3 = &S3{Endpoint: bucket.URL, Bucket: "b", AccessKey: "a", SecretKey: "s", Prefix: "falcon/i"}
+	const backlog = 330
+	add(t, db, backlog, store.Event{Action: score.ActionReject, CallID: "c"})
+	q.drain(context.Background())
+	if n := waiting(t, db); n != 0 {
+		t.Fatalf("%d calls still wait after one tick", n)
+	}
+	name := regexp.MustCompile(`^/b/falcon/i/dt=2026-10-21/hour=11/20261021T110000-[0-9a-f]{16}\.jsonl$`)
+	stored := map[int64]int{}
+	for path, body := range files {
+		if !name.MatchString(path) {
+			t.Errorf("file name %s", path)
+		}
+		for dec := json.NewDecoder(bytes.NewReader(body)); dec.More(); {
+			var ev store.Event
+			if err := dec.Decode(&ev); err != nil {
+				t.Fatal(err)
+			}
+			stored[ev.ID]++
+		}
+	}
+	if len(stored) != backlog {
+		t.Errorf("the bucket has %d of %d calls, in %d files", len(stored), backlog, len(files))
+	}
+	for id, n := range stored {
+		if n != 1 {
+			t.Errorf("call %d is stored %d times", id, n)
+		}
 	}
 }
 

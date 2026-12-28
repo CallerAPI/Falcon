@@ -331,6 +331,11 @@ Fixed
   a signer in the hourly counts are cut to the 255 bytes CallerAPI keeps. The
   text of a reason is cut to 1,024 bytes. Falcon logs and skips an event that
   CallerAPI refuses as too large. What Falcon stores does not change.
+- Each file of the S3 export has its own name. Before, files written in the
+  same second had the same name, and the later one replaced the earlier one. A
+  bucket without versioning may miss calls from busy times, with more than 100
+  calls in 30 seconds, and calls that waited for the end of an outage. The name
+  still starts with the time and now has a random part before `.jsonl`.
 - `/metrics` has three new counters: `falcon_sip_datagrams_dropped_total`
   (datagrams that the input check drops before parsing),
   `falcon_sip_parse_failures_total` (messages that do not parse, also the
