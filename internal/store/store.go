@@ -224,7 +224,11 @@ type Store interface {
 	RejectedCustomers(ctx context.Context, from, to time.Time, minCalls, pct int) ([]Party, error)
 	Suspects(ctx context.Context, from, to time.Time, direction string, limit int) ([]Suspect, error)
 	FlaggedCallers(ctx context.Context, from, to time.Time, limit int) ([]Suspect, error)
+	// InBucket has the events that are in the S3 bucket and wait for
+	// CallerAPI. Unexported does not have them.
 	Unexported(ctx context.Context, limit int) ([]Event, error)
+	InBucket(ctx context.Context, limit int) ([]Event, error)
+	MarkInBucket(ctx context.Context, ids []int64) error
 	MarkExported(ctx context.Context, ids []int64) error
 	Prune(ctx context.Context, before time.Time) (int64, error)
 	ScrubRawSIP(ctx context.Context, before time.Time) (int64, error)

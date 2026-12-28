@@ -999,6 +999,16 @@ func (s *SQLite) reasonsOf(ctx context.Context, number string, from, to time.Tim
 }
 
 func (s *SQLite) Unexported(ctx context.Context, limit int) ([]Event, error) {
+	return s.toExport(ctx, 0, limit)
+}
+
+func (s *SQLite) InBucket(ctx context.Context, limit int) ([]Event, error) {
+	return s.toExport(ctx, 2, limit)
+}
+
+// toExport reads the calls with one value of exported: 0 is not exported, 2 is
+// in the bucket and waits for CallerAPI, and 1 is done.
+func (s *SQLite) toExport(ctx context.Context, state, limit int) ([]Event, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -1006,10 +1016,10 @@ func (s *SQLite) Unexported(ctx context.Context, limit int) ([]Event, error) {
 	// outcome, the FAS verdict, and, three minutes after a recorded call
 	// ends, the voice verdict.
 	nowMS := time.Now().UnixMilli()
-	rows, err := s.reports.QueryContext(ctx, selectEvents(true)+` WHERE exported = 0
+	rows, err := s.reports.QueryContext(ctx, selectEvents(true)+` WHERE exported = ?
  AND NOT EXISTS (SELECT 1 FROM media_calls mc WHERE mc.call_id = events.call_id AND events.call_id != ''
   AND ((mc.end_ms = 0 AND mc.started_unix > ?) OR (COALESCE(mc.recording, '') != '' AND mc.started_unix + mc.end_ms > ?)))
- ORDER BY id ASC LIMIT ?`, nowMS-int64(4*time.Hour/time.Millisecond), nowMS-180000, limit)
+ ORDER BY id ASC LIMIT ?`, state, nowMS-int64(4*time.Hour/time.Millisecond), nowMS-180000, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1017,17 +1027,23 @@ func (s *SQLite) Unexported(ctx context.Context, limit int) ([]Event, error) {
 	return scanEvents(rows)
 }
 
+func (s *SQLite) MarkInBucket(ctx context.Context, ids []int64) error {
+	return s.setExported(ctx, 2, ids)
+}
+
 func (s *SQLite) MarkExported(ctx context.Context, ids []int64) error {
+	return s.setExported(ctx, 1, ids)
+}
+
+func (s *SQLite) setExported(ctx context.Context, state int, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	args := make([]any, len(ids))
-	ph := make([]string, len(ids))
-	for i, id := range ids {
-		args[i] = id
-		ph[i] = "?"
+	args := []any{state}
+	for _, id := range ids {
+		args = append(args, id)
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE events SET exported = 1 WHERE id IN (`+strings.Join(ph, ",")+`)`, args...)
+	_, err := s.db.ExecContext(ctx, `UPDATE events SET exported = ? WHERE id IN (`+placeholders(len(ids))+`)`, args...)
 	return err
 }
 

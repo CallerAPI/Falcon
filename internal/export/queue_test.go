@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,44 +75,248 @@ func TestDrainClearsABacklogInOneTick(t *testing.T) {
 	}
 }
 
-// One tick writes the files of a backlog in the same second. A bucket without
-// versioning keeps only the last file of each name.
-func TestBacklogKeepsEachS3File(t *testing.T) {
-	files := map[string][]byte{}
-	bucket := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		files[r.URL.Path], _ = io.ReadAll(r.Body)
-	}))
-	defer bucket.Close()
-	q, db, _ := splitQueue(t, &collector{})
-	q.CallerAPI = nil
-	q.S3 = &S3{Endpoint: bucket.URL, Bucket: "b", AccessKey: "a", SecretKey: "s", Prefix: "falcon/i"}
-	const backlog = 330
-	add(t, db, backlog, store.Event{Action: score.ActionReject, CallID: "c"})
-	q.drain(context.Background())
-	if n := waiting(t, db); n != 0 {
-		t.Fatalf("%d calls still wait after one tick", n)
+// bucket keeps one file for each name, like a bucket without versioning.
+type bucket struct {
+	mu    sync.Mutex
+	files map[string][]byte
+}
+
+func (b *bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil || r.Method != http.MethodPut || r.Header.Get("Content-Type") != "application/x-ndjson" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
 	}
-	name := regexp.MustCompile(`^/b/falcon/i/dt=2026-10-21/hour=11/20261021T110000-[0-9a-f]{16}\.jsonl$`)
-	stored := map[int64]int{}
-	for path, body := range files {
-		if !name.MatchString(path) {
-			t.Errorf("file name %s", path)
-		}
-		for dec := json.NewDecoder(bytes.NewReader(body)); dec.More(); {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.files[r.URL.Path] = body
+}
+
+// has fails unless the bucket has the calls 1 to n once each, in so many files.
+func (b *bucket) has(t *testing.T, n, files int) {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	stored, lines := map[int64]bool{}, 0
+	for _, body := range b.files {
+		for dec := json.NewDecoder(bytes.NewReader(body)); dec.More(); lines++ {
 			var ev store.Event
 			if err := dec.Decode(&ev); err != nil {
 				t.Fatal(err)
 			}
-			stored[ev.ID]++
+			if ev.ID < 1 || ev.ID > int64(n) {
+				t.Fatalf("the bucket has call %d", ev.ID)
+			}
+			stored[ev.ID] = true
 		}
 	}
-	if len(stored) != backlog {
-		t.Errorf("the bucket has %d of %d calls, in %d files", len(stored), backlog, len(files))
+	if len(stored) != n || lines != n || len(b.files) != files {
+		t.Fatalf("the bucket has %d of %d calls, in %d lines and %d files, want %d files", len(stored), n, lines, len(b.files), files)
 	}
-	for id, n := range stored {
-		if n != 1 {
-			t.Errorf("call %d is stored %d times", id, n)
+}
+
+// bucketQueue is splitQueue with a bucket.
+func bucketQueue(t *testing.T, c *collector) (*Queue, *store.SQLite, *time.Time, *bucket) {
+	t.Helper()
+	b := &bucket{files: map[string][]byte{}}
+	srv := httptest.NewServer(b)
+	t.Cleanup(srv.Close)
+	q, db, now := splitQueue(t, c)
+	q.S3 = &S3{Endpoint: srv.URL, Bucket: "b", AccessKey: "a", SecretKey: "s", Prefix: "falcon/i"}
+	return q, db, now, b
+}
+
+// One tick writes the files of a backlog in the same second. A bucket without
+// versioning keeps only the last file of each name.
+func TestBacklogKeepsEachS3File(t *testing.T) {
+	q, db, _, b := bucketQueue(t, &collector{})
+	q.CallerAPI = nil
+	add(t, db, 330, normalCall)
+	q.drain(context.Background())
+	b.has(t, 330, 4)
+	if n := waiting(t, db); n != 0 {
+		t.Fatalf("%d calls still wait after one tick", n)
+	}
+	name := regexp.MustCompile(`^/b/falcon/i/dt=2026-10-21/hour=11/20261021T110000-[0-9a-f]{16}\.jsonl$`)
+	for path := range b.files {
+		if !name.MatchString(path) {
+			t.Errorf("file name %s", path)
 		}
+	}
+}
+
+// A host that can not reach CallerAPI fills its bucket all the same, each call
+// once. The events wait, and go out once when CallerAPI answers.
+func TestCallerAPIOutOfReachDoesNotHoldTheBucket(t *testing.T) {
+	status := http.StatusBadGateway
+	c := &collector{refuse: func(int, telemetryRequest) int { return status }}
+	q, db, now, b := bucketQueue(t, c)
+	add(t, db, 330, normalCall)
+	for try := 1; try <= 3; try++ {
+		q.drain(context.Background())
+		if c.refused != try {
+			t.Fatalf("%d posts refused, want %d", c.refused, try)
+		}
+		b.has(t, 330, 4)
+		*now = now.Add(time.Hour)
+	}
+	// A restart. Only the database knows what is in the bucket.
+	q = &Queue{Store: db, S3: q.S3, CallerAPI: q.CallerAPI, now: q.now}
+	q.drain(context.Background())
+	b.has(t, 330, 4)
+	add(t, db, 5, normalCall)
+	q.drain(context.Background()) // CallerAPI pauses, the bucket does not.
+	b.has(t, 335, 5)
+	if ev, err := db.Get(context.Background(), 1); err != nil || ev.Exported {
+		t.Fatalf("a call that waits for CallerAPI shows as exported, %v", err)
+	}
+
+	status = http.StatusOK
+	*now = now.Add(time.Hour)
+	for range 2 {
+		q.drain(context.Background())
+		c.inOrder(t, 335)
+		b.has(t, 335, 5)
+	}
+	if ev, err := db.Get(context.Background(), 335); err != nil || !ev.Exported {
+		t.Fatalf("a call that is done does not show as exported, %v", err)
+	}
+}
+
+// An install without a key gets 429 on a long backlog. The files of the batch
+// that waits are not written again, also when a part of it went out.
+func TestSlowDownWritesNoFileTwice(t *testing.T) {
+	c := &collector{refuse: func(post int, _ telemetryRequest) int {
+		if post%3 == 0 {
+			return http.StatusTooManyRequests
+		}
+		return http.StatusOK
+	}}
+	q, db, now, b := bucketQueue(t, c)
+	add(t, db, 30, largeCall("<")) // The first batch is several posts.
+	add(t, db, 704, normalCall)
+	for range 10 {
+		q.drain(context.Background())
+		*now = now.Add(time.Hour)
+	}
+	c.inOrder(t, 734)
+	b.has(t, 734, 8)
+	if c.refused < 3 {
+		t.Errorf("%d posts refused, want 3 or more", c.refused)
+	}
+}
+
+// With FALCON_SHARE=false a call is done when it is in the bucket. Its event is
+// not sent, also when the operator turns sharing on later.
+func TestCallsInTheBucketWithoutSharingAreNeverSent(t *testing.T) {
+	c := &collector{}
+	q, db, _, b := bucketQueue(t, c)
+	api := q.CallerAPI
+	q.CallerAPI = nil
+	add(t, db, 330, normalCall)
+	q.drain(context.Background())
+	b.has(t, 330, 4)
+	q.CallerAPI = api
+	add(t, db, 1, normalCall)
+	for range 2 {
+		q.drain(context.Background())
+	}
+	b.has(t, 331, 5)
+	if len(c.events) != 1 || c.events[0].EventID != 331 {
+		t.Fatalf("%d events arrived, want only the call taken with sharing on", len(c.events))
+	}
+}
+
+// When the operator takes the S3 variables out, the calls that are in the
+// bucket and wait for CallerAPI go out first, then the new ones.
+func TestEventsWaitingFromTheBucketGoOutWithoutIt(t *testing.T) {
+	status := http.StatusBadGateway
+	c := &collector{refuse: func(int, telemetryRequest) int { return status }}
+	q, db, now, b := bucketQueue(t, c)
+	add(t, db, 130, normalCall)
+	q.drain(context.Background())
+	b.has(t, 130, 2)
+	q.S3 = nil
+	add(t, db, 130, normalCall)
+	status = http.StatusOK
+	*now = now.Add(time.Hour)
+	for range 2 {
+		q.drain(context.Background())
+	}
+	c.inOrder(t, 260)
+	b.has(t, 130, 2)
+}
+
+// A call that the bridge still carries waits, and goes out behind calls that
+// came after it.
+func TestCallTheBridgeCarriesGoesOutLater(t *testing.T) {
+	c := &collector{}
+	q, db, _, b := bucketQueue(t, c)
+	carried := normalCall
+	carried.CallID = "carried"
+	add(t, db, 1, carried)
+	add(t, db, 2, normalCall)
+	m := store.MediaCall{CallID: carried.CallID, StartedAt: time.Now()}
+	var err error
+	if m.ID, err = db.InsertMediaCall(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	q.drain(context.Background())
+	if len(b.files) != 1 || len(c.events) != 2 {
+		t.Fatalf("%d files and %d events while the bridge carries a call, want 1 and 2", len(b.files), len(c.events))
+	}
+	m.EndMS = 1
+	if err := db.UpdateMediaCall(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		q.drain(context.Background())
+	}
+	b.has(t, 3, 2)
+	if len(c.events) != 3 || c.events[2].EventID != 1 {
+		t.Fatalf("%d events arrived, want 3 and the carried call last", len(c.events))
+	}
+}
+
+// A call that the bucket refuses does not go to CallerAPI either.
+func TestRefusedFileHoldsItsTelemetry(t *testing.T) {
+	c := &collector{}
+	q, db, _, b := bucketQueue(t, c)
+	add(t, db, 3, normalCall)
+	open := q.S3.Endpoint
+	q.S3.Endpoint = open + "/%zz" // no URL
+	q.drain(context.Background())
+	if n := waiting(t, db); n != 3 || len(c.bodies) != 0 {
+		t.Fatalf("%d calls wait, %d posts, want 3 and 0", n, len(c.bodies))
+	}
+	q.S3.Endpoint = open
+	q.drain(context.Background())
+	b.has(t, 3, 1)
+	c.inOrder(t, 3)
+}
+
+// fullBucket always has another batch for the bucket and for CallerAPI.
+type fullBucket struct{ fullStore }
+
+func (s fullBucket) InBucket(ctx context.Context, limit int) ([]store.Event, error) {
+	return s.Unexported(ctx, limit)
+}
+func (fullBucket) MarkInBucket(context.Context, []int64) error { return nil }
+
+func TestBucketAndCallerAPIHaveALimitEach(t *testing.T) {
+	var files, posts countPosts
+	q, db, _, _ := bucketQueue(t, &collector{})
+	q.Store = fullBucket{fullStore{db, "x"}}
+	q.S3.HTTP, q.CallerAPI.HTTP = &http.Client{Transport: &files}, &http.Client{Transport: &posts}
+	q.pauseUntil = q.clock().Add(time.Hour)
+	q.drain(context.Background())
+	if files != maxPostsPerTick || posts != 0 {
+		t.Errorf("%d files and %d posts in a pause, want %d and 0", files, posts, maxPostsPerTick)
+	}
+	q.pauseUntil, files = time.Time{}, 0
+	q.drain(context.Background())
+	if files != maxPostsPerTick || posts != maxPostsPerTick {
+		t.Errorf("%d files and %d posts in one tick, want %d of each", files, posts, maxPostsPerTick)
 	}
 }
 

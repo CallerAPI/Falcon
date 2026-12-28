@@ -15,7 +15,8 @@ import (
 	"github.com/callerapi/falcon/internal/store"
 )
 
-// Queue drains unexported events to S3 and/or CallerAPI.
+// Queue drains unexported events to S3 and/or CallerAPI. Each has its own mark,
+// so a host that can not reach CallerAPI still fills its bucket.
 type Queue struct {
 	Store          store.Store
 	S3             *S3
@@ -76,77 +77,93 @@ func (q *Queue) Run(ctx context.Context) {
 	}
 }
 
-// drain flushes until the backlog is below one batch or the per-tick cap
-// is reached, then sends the hours of clean calls that are ready. A failed
-// post stops the tick; the next one retries.
+// drain fills the bucket, then posts to CallerAPI, each until its backlog is
+// below one batch or its per-tick cap is reached. Then it sends the hours of
+// clean calls that are ready. A failure ends that step; the next tick retries.
 func (q *Queue) drain(ctx context.Context) {
 	defer q.sendRollups(ctx)
-	for posts := 0; posts < maxPostsPerTick; {
-		n, sent := q.flush(ctx)
-		if n < batchSize {
-			return
-		}
-		posts += max(sent, 1)
-		if ctx.Err() != nil {
-			return
+	for _, flush := range []func(context.Context) (int, int){q.flushS3, q.flushCallerAPI} {
+		for posts := 0; posts < maxPostsPerTick && ctx.Err() == nil; {
+			n, sent := flush(ctx)
+			if n < batchSize {
+				break
+			}
+			posts += max(sent, 1)
 		}
 	}
 }
 
-// flush exports one batch and returns how many events it marked and how many
-// posts CallerAPI took. Fewer events than batchSize means that no more wait or
-// that the export failed.
-func (q *Queue) flush(ctx context.Context) (marked, posts int) {
-	wantS3 := q.S3 != nil && q.S3.Enabled()
-	wantAPI := q.CallerAPI != nil && q.CallerAPI.Enabled() && (q.CallerAPIReady == nil || q.CallerAPIReady(ctx))
-	if !wantS3 && !wantAPI {
-		return 0, 0
-	}
-	// S3 and CallerAPI share the exported mark, so a pause holds both.
-	if wantAPI && q.clock().Before(q.pauseUntil) {
+// flushS3 writes one batch to the bucket and returns how many events it marked
+// and how many files it wrote. A pause of CallerAPI does not hold it. Fewer
+// events than batchSize means that no more wait or that the export failed.
+func (q *Queue) flushS3(ctx context.Context) (marked, files int) {
+	if !q.S3.Enabled() {
 		return 0, 0
 	}
 	events, err := q.Store.Unexported(ctx, batchSize)
 	if err != nil || len(events) == 0 {
 		return 0, 0
 	}
+	if err := q.putS3(ctx, events); err != nil {
+		log.Printf("falcon export s3: %v", err)
+		return 0, 0
+	}
+	if q.sharing(ctx) {
+		return mark(ctx, q.Store.MarkInBucket, events), 1
+	}
+	return mark(ctx, q.Store.MarkExported, events), 1
+}
 
-	if wantS3 {
-		if err := q.putS3(ctx, events); err != nil {
-			log.Printf("falcon export s3: %v", err)
-			return 0, 0
+// flushCallerAPI posts one batch and returns how many events it marked and how
+// many posts CallerAPI took. With a bucket it takes only what is in there.
+func (q *Queue) flushCallerAPI(ctx context.Context) (marked, posts int) {
+	if !q.sharing(ctx) || q.clock().Before(q.pauseUntil) {
+		return 0, 0
+	}
+	events, err := q.Store.InBucket(ctx, batchSize)
+	if err == nil && len(events) == 0 && !q.S3.Enabled() {
+		events, err = q.Store.Unexported(ctx, batchSize)
+	}
+	if err != nil || len(events) == 0 {
+		return 0, 0
+	}
+	for i := range events {
+		if !events[i].Sampled {
+			continue
+		}
+		if v, ok, err := q.Store.VoiceSampleForEvent(ctx, events[i].ID); err == nil && ok && v.Category != "" {
+			events[i].VoiceCategory, events[i].VoiceScore = v.Category, v.Score
 		}
 	}
-	if wantAPI {
-		for i := range events {
-			if !events[i].Sampled {
-				continue
-			}
-			if v, ok, err := q.Store.VoiceSampleForEvent(ctx, events[i].ID); err == nil && ok && v.Category != "" {
-				events[i].VoiceCategory, events[i].VoiceScore = v.Category, v.Score
-			}
+	for b := q.classify(events); len(b.Events) > 0; posts++ {
+		n, err := q.CallerAPI.Send(ctx, b)
+		if err != nil {
+			q.fail(err, fmt.Sprintf("%d events in this batch", len(b.Events)))
+			// Only the events before the first one not sent are done.
+			events = events[:slices.IndexFunc(events, func(ev store.Event) bool { return ev.ID == b.Events[0].ID })]
+			break
 		}
-		for b := q.classify(events); len(b.Events) > 0; posts++ {
-			n, err := q.CallerAPI.Send(ctx, b)
-			if err != nil {
-				q.fail(err, fmt.Sprintf("%d events in this batch", len(b.Events)))
-				// Only the events before the first one not sent are done.
-				events = events[:slices.IndexFunc(events, func(ev store.Event) bool { return ev.ID == b.Events[0].ID })]
-				break
-			}
-			q.recovered()
-			b.Events, b.Kinds = b.Events[n:], b.Kinds[n:]
-		}
+		q.recovered()
+		b.Events, b.Kinds = b.Events[n:], b.Kinds[n:]
 	}
+	return mark(ctx, q.Store.MarkExported, events), posts
+}
+
+func (q *Queue) sharing(ctx context.Context) bool {
+	return q.CallerAPI.Enabled() && (q.CallerAPIReady == nil || q.CallerAPIReady(ctx))
+}
+
+// mark returns how many events it marked: all or none.
+func mark(ctx context.Context, as func(context.Context, []int64) error, events []store.Event) int {
 	ids := make([]int64, len(events))
 	for i, ev := range events {
 		ids[i] = ev.ID
 	}
-	if err := q.Store.MarkExported(ctx, ids); err != nil {
+	if err := as(ctx, ids); err != nil {
 		log.Printf("falcon export mark: %v", err)
-		return 0, posts
+		return 0
 	}
-	return len(events), posts
+	return len(events)
 }
 
 // classify keeps each call with a signal as an evidence row and one clean
@@ -168,7 +185,7 @@ func (q *Queue) classify(events []store.Event) Batch {
 // sendRollups sends every hour of clean calls that is ready and not sent.
 // A resent hour replaces the stored one, so a failure only means a retry.
 func (q *Queue) sendRollups(ctx context.Context) {
-	if q.CallerAPI == nil || !q.CallerAPI.Enabled() || (q.CallerAPIReady != nil && !q.CallerAPIReady(ctx)) || q.clock().Before(q.pauseUntil) {
+	if !q.sharing(ctx) || q.clock().Before(q.pauseUntil) {
 		return
 	}
 	now := q.clock().UTC()

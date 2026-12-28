@@ -53,16 +53,27 @@ func TestSQLiteRoundTrip(t *testing.T) {
 	if st.Total != 1 || st.ByAction["reject"] != 1 {
 		t.Fatalf("stats %+v", st)
 	}
-	pending, err := s.Unexported(ctx, 10)
-	if err != nil || len(pending) != 1 {
-		t.Fatalf("unexported %v %v", pending, err)
-	}
-	if err := s.MarkExported(ctx, []int64{id}); err != nil {
-		t.Fatal(err)
-	}
-	pending, err = s.Unexported(ctx, 10)
-	if err != nil || len(pending) != 0 {
-		t.Fatalf("after mark %v %v", pending, err)
+	for _, step := range []struct {
+		mark                 func(context.Context, []int64) error
+		unexported, inBucket int
+	}{{nil, 1, 0}, {s.MarkInBucket, 0, 1}, {s.MarkExported, 0, 0}} {
+		if step.mark != nil {
+			if err := step.mark(ctx, []int64{id}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pending, err := s.Unexported(ctx, 10)
+		if err != nil || len(pending) != step.unexported {
+			t.Fatalf("unexported %v %v, want %d", pending, err, step.unexported)
+		}
+		pending, err = s.InBucket(ctx, 10)
+		if err != nil || len(pending) != step.inBucket {
+			t.Fatalf("in the bucket %v %v, want %d", pending, err, step.inBucket)
+		}
+		got, err := s.Get(ctx, id)
+		if done := step.unexported+step.inBucket == 0; err != nil || got.Exported != done {
+			t.Fatalf("exported is %v, want %v, %v", got.Exported, done, err)
+		}
 	}
 	if err := s.KVSet(ctx, "share_opt_out", "1"); err != nil {
 		t.Fatal(err)

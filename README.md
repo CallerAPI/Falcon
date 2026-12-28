@@ -1357,9 +1357,9 @@ refuses every file. The log then has a line with `falcon export s3:`, and the
 calls wait.
 
 Telemetry to CallerAPI is described above. It is redacted; the S3 export is
-not, because that bucket is yours. With telemetry on, both go out together. If
-this host can not reach CallerAPI, set `FALCON_SHARE=false`, or the export stays
-at the first calls and writes them again.
+not, because that bucket is yours. With telemetry on, a call goes to the bucket
+first and then to CallerAPI. While this host can not reach CallerAPI, the bucket
+still gets every call, and only the telemetry waits.
 
 ## Business Caller ID
 

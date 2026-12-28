@@ -349,13 +349,20 @@ Fixed
   gone. Calls older than `FALCON_RAW_SIP_RETENTION_DAYS` (default 7) come without
   the SIP message.
 - Upgrade note: with telemetry on, the redacted events of these calls go to
-  CallerAPI at the same time. When CallerAPI asks Falcon to slow down, the export
-  waits too, and after each wait up to 100 calls are in the bucket twice, so
-  count each `id` once. The same test then took 2.5 to 4 minutes, with one or
-  two waits. If the host can not reach CallerAPI, set `FALCON_SHARE=false`
-  before the upgrade, or the export stays at the first calls and writes them
-  again. With `FALCON_SHARE=false` nothing goes to CallerAPI and the export does
-  not wait for it.
+  CallerAPI too, and take longer when CallerAPI asks Falcon to slow down. With
+  `FALCON_SHARE=false` nothing goes to CallerAPI.
+- The S3 export does not wait for CallerAPI any more. Before, with telemetry on
+  and CallerAPI out of reach, the bucket got the first 100 calls again and again
+  and no others. When CallerAPI asked Falcon to slow down, up to 100 calls were
+  in the bucket twice after each wait. Now each call goes to the bucket once, and
+  only the telemetry waits. `FALCON_SHARE=false` is not needed for that any more.
+- Upgrade note: calls that 0.9.106 or older exported are not written again. Up to
+  100 calls that were in the bucket and still waited for CallerAPI are written
+  once more, and the copies of older versions stay in the bucket. So count each
+  `id` once in files from before the upgrade and in the first ones after it.
+  Later, the calls of a file, up to 100, are written again only when the file is
+  stored and Falcon can not note it, for example when Falcon stops in that moment
+  or the answer of the bucket is lost.
 - `FALCON_S3_PREFIX` can hold a space, a plus, a percent sign, a question mark or
   a letter with an accent. A slash at its end is left out. MinIO refused every
   file with `falcon/`.
