@@ -181,6 +181,22 @@ Fixed
   names it in another form, and the pack holds each form. An answer that is
   already written does not change: if it says that there is no record, log the
   request again while the call is still in the database.
+- A traceback request without a called number names the call nearest to its
+  time, also when the caller made more than 50 calls in the window. Before,
+  Falcon looked only at the newest 50, so the answer could name a later call and
+  the wrong upstream. If you sent an answer to a request without a called number,
+  log the request again while the call is still in the database. If the new
+  answer names another call, the first answer was wrong.
+- A traceback request finds a call when the switch put a vendor prefix in front
+  of the called number in `To`, as FreeSWITCH and Asterisk do. Before, the answer
+  said that there is no record of the call. The answer shows the number with the
+  prefix.
+- When a number in the call log has another form than in the traceback request,
+  the Overview says to look at the INVITE before you send the answer.
+- The traceback pack answers with an error when the search fails. Before, it was
+  an empty pack.
+- `number=` of `/v1/events` and of the traceback pack takes a number that is
+  typed with spaces. Before, it looked for each part as a number of its own.
 - `PUT /v1/alerts/settings` refuses an `alert_customer_reject_pct` below 0 or
   above 100000, like the other limits. Before, a negative value turned the
   customer alert off without an error. To turn it off, set 0. If a negative

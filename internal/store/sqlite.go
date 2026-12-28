@@ -502,7 +502,7 @@ func whereFor(f Filter) ([]string, []any) {
 	}
 	if f.Number != "" {
 		// An empty form would find the calls that have no number.
-		forms := strings.FieldsFunc(f.Number, func(r rune) bool { return r == ',' || r == ' ' })
+		forms := strings.FieldsFunc(strings.ReplaceAll(f.Number, " ", ""), func(r rune) bool { return r == ',' })
 		in := " IN (" + placeholders(len(forms)) + ")"
 		where = append(where, "(from_num"+in+" OR to_num"+in+")")
 		for _, v := range append(forms, forms...) {

@@ -49,6 +49,20 @@ func Variants(number string) []string {
 	return append(forms, d, "011"+d, "+011"+d, "+"+d)
 }
 
+// Ending is what the called number ends with in the call log when the switch
+// put a vendor prefix in front of it. It is empty for a number of less than ten
+// digits, because many other numbers end with those.
+func Ending(number string) string {
+	d := strings.TrimPrefix(number, "+")
+	if len(d) == 11 && d[0] == '1' {
+		d = d[1:]
+	}
+	if len(d) < 10 {
+		return ""
+	}
+	return d
+}
+
 // Pick returns the call nearest the requested time.
 func Pick(events []store.Event, at time.Time) (store.Event, bool) {
 	if len(events) == 0 {
@@ -78,6 +92,10 @@ type Found struct {
 	RetentionDays int
 }
 
+// LogShows starts the line of an answer whose call has another form of a number
+// than the request.
+const LogShows = "Our call log shows "
+
 // Answer writes the reply a traceback request needs. It names who handed
 // the call over and the evidence for it.
 func Answer(c store.TracebackCase, f Found) string {
@@ -104,7 +122,7 @@ func Answer(c store.TracebackCase, f Found) string {
 		logged = append(logged, "the called number as "+ev.To)
 	}
 	if len(logged) > 0 {
-		fmt.Fprintf(&b, "Our call log shows %s.\n", strings.Join(logged, " and "))
+		fmt.Fprintf(&b, "%s%s.\n", LogShows, strings.Join(logged, " and "))
 	}
 	if ev.Direction == "outbound" {
 		who := "a customer"

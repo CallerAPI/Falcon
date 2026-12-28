@@ -56,7 +56,7 @@ type TracebackStore interface {
 	Traceback(ctx context.Context, id int64) (TracebackCase, bool, error)
 	Tracebacks(ctx context.Context, limit int) ([]TracebackCase, error)
 	TracebacksBetween(ctx context.Context, from, to time.Time) ([]TracebackCase, error)
-	FindCalls(ctx context.Context, from, to []string, start, end time.Time, limit int) ([]Event, error)
+	FindCalls(ctx context.Context, from, to []string, at time.Time, window time.Duration, limit int) ([]Event, error)
 	SourceTraffic(ctx context.Context, from, to time.Time) ([]SourceTraffic, error)
 }
 
@@ -187,9 +187,10 @@ func (s *SQLite) queryTracebacks(ctx context.Context, q string, args ...any) ([]
 	return out, rows.Err()
 }
 
-// FindCalls returns the calls from one of the from numbers in [start, end],
-// with full SIP. When to is not empty the called number must be one of them.
-func (s *SQLite) FindCalls(ctx context.Context, from, to []string, start, end time.Time, limit int) ([]Event, error) {
+// FindCalls returns the calls from one of the from numbers at most window away
+// from at, the nearest first, with full SIP. When to is not empty the called
+// number must match one of these LIKE patterns.
+func (s *SQLite) FindCalls(ctx context.Context, from, to []string, at time.Time, window time.Duration, limit int) ([]Event, error) {
 	if len(from) == 0 {
 		return nil, errors.New("a calling number is required")
 	}
@@ -197,18 +198,21 @@ func (s *SQLite) FindCalls(ctx context.Context, from, to []string, start, end ti
 		limit = 50
 	}
 	where := []string{"received_unix >= ?", "received_unix <= ?", "from_num IN (" + placeholders(len(from)) + ")"}
-	args := []any{start.Unix(), end.Unix()}
+	args := []any{at.Add(-window).Unix(), at.Add(window).Unix()}
 	for _, v := range from {
 		args = append(args, v)
 	}
 	if len(to) > 0 {
-		where = append(where, "to_num IN ("+placeholders(len(to))+")")
+		where = append(where, "(to_num LIKE ?"+strings.Repeat(" OR to_num LIKE ?", len(to)-1)+")")
 		for _, v := range to {
 			args = append(args, v)
 		}
 	}
-	args = append(args, limit)
-	rows, err := s.reports.QueryContext(ctx, selectEvents(true)+" WHERE "+strings.Join(where, " AND ")+" ORDER BY id DESC LIMIT ?", args...)
+	// The index events_caller holds all that the inner query needs. So only the
+	// calls of the result are read, not each one of a caller with thousands.
+	args = append(args, at.Unix(), limit, at.Unix())
+	rows, err := s.reports.QueryContext(ctx, selectEvents(true)+" WHERE id IN (SELECT id FROM events WHERE "+strings.Join(where, " AND ")+
+		" ORDER BY ABS(received_unix - ?), id DESC LIMIT ?) ORDER BY ABS(received_unix - ?), id DESC", args...)
 	if err != nil {
 		return nil, err
 	}

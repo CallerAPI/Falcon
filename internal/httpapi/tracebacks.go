@@ -156,7 +156,11 @@ func (s *Server) openTraceback(w http.ResponseWriter, r *http.Request) {
 	if len(toForms) > 0 {
 		c.To = toForms[len(toForms)-1]
 	}
-	calls, err := s.Store.FindCalls(r.Context(), fromForms, toForms, callAt.Add(-window), callAt.Add(window), 50)
+	calls, err := s.Store.FindCalls(r.Context(), fromForms, toForms, callAt, window, 50)
+	if end := traceback.Ending(c.To); err == nil && len(calls) == 0 && end != "" {
+		// The switch can put a vendor prefix in front of the called number.
+		calls, err = s.Store.FindCalls(r.Context(), fromForms, []string{"%" + end}, callAt, window, 50)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -333,12 +337,16 @@ func (s *Server) tracebackInsights(ctx context.Context, add adder) {
 		if left <= 0 {
 			title = fmt.Sprintf("Traceback %s is overdue", name)
 		}
+		ready := " The answer is ready to send."
+		if strings.Contains(c.Answer, traceback.LogShows) {
+			ready = " The call log has a number in another form. Look at the INVITE before you send the answer."
+		}
 		detail := "Falcon found no matching call. The answer says so. Check the numbers and the time."
 		switch {
 		case c.Upstream != "":
-			detail = "Falcon found the call. It came from " + strings.TrimSuffix(c.Upstream, ".") + ". The answer is ready to send."
+			detail = "Falcon found the call. It came from " + strings.TrimSuffix(c.Upstream, ".") + "." + ready
 		case len(c.EventIDs) > 0:
-			detail = "Falcon found the call. Its address is not in the upstream registry. The answer is ready to send."
+			detail = "Falcon found the call. Its address is not in the upstream registry." + ready
 		}
 		add(Insight{Key: "traceback:" + strconv.FormatInt(c.ID, 10), Severity: sev, Title: title, Detail: detail, Link: "#threats?tab=tracebacks", LinkText: "Open the answer"})
 	}

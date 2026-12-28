@@ -1308,6 +1308,13 @@ it, such as `+3125550188`. A number abroad can have the same ten digits, so
 look at the INVITE in the pack before you send that answer. Write a number
 abroad with its `+`.
 
+FreeSWITCH and Asterisk write the tech prefix of a vendor route in `To` as
+well. When the log has no call to the number of the request, Falcon looks for
+called numbers that end with it, if it has ten digits or more. The answer shows
+the number with the prefix. Enter the called number when you have it. Without
+it, Falcon names the nearest call of the calling number, and a robocaller can
+make many calls in the same second.
+
 Each open case is on the Overview with the time left. Six hours before the
 deadline it turns critical.
 

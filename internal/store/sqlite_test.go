@@ -113,6 +113,8 @@ func TestNumberFilter(t *testing.T) {
 		{From: "+14155550123", To: "+3125550188", CallID: "ten"},
 		{To: "+14155550123", CallID: "no caller"},
 		{From: "+14155550123", CallID: "no called number"},
+		{To: "312", CallID: "extension"},
+		{To: "555", CallID: "extension"},
 	} {
 		if _, err := s.Insert(ctx, ev); err != nil {
 			t.Fatal(err)
@@ -123,6 +125,7 @@ func TestNumberFilter(t *testing.T) {
 		"+13125550188,+3125550188":   2,
 		"+13125550188, +3125550188,": 2,
 		"+13125550188,,":             1,
+		"+1 312 555 0188":            1,
 		",":                          0,
 		" ":                          0,
 	} {

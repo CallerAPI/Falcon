@@ -26,6 +26,21 @@ func TestVariants(t *testing.T) {
 	}
 }
 
+func TestEnding(t *testing.T) {
+	for number, want := range map[string]string{
+		"+14155550123":  "4155550123",
+		"+4155550123":   "4155550123",
+		"+442079460100": "442079460100",
+		"+352123456":    "",
+		"+1001":         "",
+		"":              "",
+	} {
+		if got := Ending(number); got != want {
+			t.Errorf("Ending(%q) = %q, want %q", number, got, want)
+		}
+	}
+}
+
 func TestPickTheNearestCall(t *testing.T) {
 	at := time.Date(2026, 10, 21, 14, 3, 7, 0, time.UTC)
 	evs := []store.Event{{ID: 1, ReceivedAt: at.Add(-8 * time.Minute)}, {ID: 2, ReceivedAt: at.Add(40 * time.Second)}, {ID: 3, ReceivedAt: at.Add(3 * time.Minute)}}

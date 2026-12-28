@@ -175,7 +175,11 @@ func (s *Server) handleTraceback(w http.ResponseWriter, r *http.Request) {
 	x5us := map[string]string{}
 	for len(all) < maxEvents {
 		events, err := s.Store.Query(r.Context(), f)
-		if err != nil || len(events) == 0 {
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if len(events) == 0 {
 			break
 		}
 		for _, ev := range events {

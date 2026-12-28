@@ -4,12 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/callerapi/falcon/internal/compliance"
+	"github.com/callerapi/falcon/internal/sipmsg"
 	"github.com/callerapi/falcon/internal/store"
 )
 
@@ -71,7 +73,7 @@ func TestTracebackFindsTheCallAndNamesTheUpstream(t *testing.T) {
 	seen := false
 	for _, in := range ov.Insights {
 		if strings.HasPrefix(in.Key, "traceback:") {
-			seen = strings.Contains(in.Title, "TB-2041") && strings.Contains(in.Detail, "Graystone")
+			seen = strings.Contains(in.Title, "TB-2041") && strings.Contains(in.Detail, "It came from Graystone. The answer is ready to send.")
 		}
 	}
 	if !seen {
@@ -155,6 +157,82 @@ func TestTracebackFindsEachFormOfANumber(t *testing.T) {
 		if calls != 3 {
 			t.Errorf("%s to %s, asked as %s: %d calls in the pack, want 3", c.from, c.to, c.ask, calls)
 		}
+	}
+}
+
+// A caller can make more calls in the window than Falcon lists. The answer
+// still names the call nearest to the time of the request.
+func TestTracebackNamesTheNearestOfManyCalls(t *testing.T) {
+	const from = "+13125550188"
+	srv, db := newTestServer(t)
+	first := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	for i := range 121 {
+		ev := store.Event{ReceivedAt: first.Add(time.Duration(i) * 4 * time.Second), From: from, To: fmt.Sprintf("+1415555%04d", i), SourceIP: fmt.Sprintf("198.51.100.%d", i), CallID: fmt.Sprintf("call-%d", i)}
+		if _, err := db.Insert(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, i := range []int{0, 60, 120} {
+		at := first.Add(time.Duration(i) * 4 * time.Second)
+		w := do(t, srv, http.MethodPost, "/v1/tracebacks", map[string]any{"from": from, "call_at": at.Format(time.RFC3339)})
+		var got tracebackView
+		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		if len(got.Calls) != 50 || got.Calls[0].CallID != fmt.Sprintf("call-%d", i) || !strings.Contains(got.Answer, fmt.Sprintf("from address 198.51.100.%d.", i)) {
+			t.Errorf("request for call %d, %d calls listed:\n%s", i, len(got.Calls), got.Answer)
+		}
+	}
+}
+
+// FreeSWITCH and Asterisk write the prefix of a vendor route in To. The request
+// has the number without it. The answer and the Overview say that the log has
+// another form, and a call to the number itself comes first.
+func TestTracebackFindsACalledNumberBehindAVendorPrefix(t *testing.T) {
+	const from, us, uk = "+13125550188", "+14155550123", "+442079460100"
+	for _, c := range []struct{ to, also, ask, logged string }{
+		{"990114155550123", "", us, "+990114155550123"},
+		{"99014155550123", "", us, "+99014155550123"},
+		{"99001114155550123", "", us, "99001114155550123"},
+		{"9901442079460100", "", uk, "9901442079460100"},
+		{"990114155550123", "4155550123", us, "+4155550123"},
+		{"990114155550124", "", us, ""},
+		{"990141555501234", "", us, ""},
+		{"990114155550123", "", "0123", ""},
+	} {
+		srv, db := newTestServer(t)
+		at := time.Now().UTC().Add(-time.Hour)
+		logCall := func(to, callID string, at time.Time) {
+			if _, err := db.Insert(t.Context(), store.Event{ReceivedAt: at, From: from, To: sipmsg.NormalizeE164(to), SourceIP: "203.0.113.40", CallID: callID}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		logCall(c.to, "prefix", at)
+		if c.also != "" {
+			logCall(c.also, "no prefix", at.Add(5*time.Minute))
+		}
+		w := do(t, srv, http.MethodPost, "/v1/tracebacks", map[string]any{"from": from, "to": c.ask, "call_at": at.Format(time.RFC3339)})
+		var got tracebackView
+		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		overview := do(t, srv, http.MethodGet, "/v1/overview?range=24h", nil).Body.String()
+		if c.logged == "" {
+			if len(got.Calls) != 0 || !strings.Contains(got.Answer, "We have no record of this call") {
+				t.Errorf("to %s, asked for %s, found:\n%s", c.to, c.ask, got.Answer)
+			}
+			continue
+		}
+		if len(got.Calls) != 1 || !strings.Contains(got.Answer, "Our call log shows the called number as "+c.logged+".\n") {
+			t.Errorf("to %s, asked for %s, want %s in the log:\n%s", c.to, c.ask, c.logged, got.Answer)
+		}
+		if !strings.Contains(overview, "Look at the INVITE before you send the answer.") || strings.Contains(overview, "The answer is ready to send.") {
+			t.Errorf("to %s, asked for %s: the Overview does not say to look at the INVITE", c.to, c.ask)
+		}
+	}
+}
+
+// An empty pack would read as no calls.
+func TestTracebackPackReportsAFailedQuery(t *testing.T) {
+	srv, _ := newTestServer(t)
+	if w := do(t, srv, http.MethodGet, "/v1/traceback.zip?number="+strings.Repeat("1,", 40000), nil); w.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, %s", w.Code, w.Header().Get("Content-Type"))
 	}
 }
 
