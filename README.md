@@ -1397,6 +1397,10 @@ A verified or unverified name is returned in `bcid_name` and in
 `X-Falcon-BCID`, `X-Falcon-BCID-Name`, and `Remote-Party-ID`. The SIP
 redirect listener also copies `Remote-Party-ID` and `Call-Info`.
 
+Falcon asks for the calling number as the switch sent it. Ten digits get their
+1 when a valid signature names the number with it. `Remote-Party-ID` holds the
+number that was asked for.
+
 Do not put a business API key or a publish token on the switch.
 
 ## Paid add-ons

@@ -129,7 +129,7 @@ func TestBCIDSpoofedRejectsAndVerifiedSetsHeaders(t *testing.T) {
 	}
 
 	verified := testEngine().Score(snap, Enrichment{BCID: &BCID{
-		Verdict: "verified", Action: "allow", Name: "✓ Springfield Bank", Verified: true,
+		Number: snap.FromUser, Verdict: "verified", Action: "allow", Name: "✓ Springfield Bank", Verified: true,
 		LogoURL: "https://api.callerapi.com/api/bcid/v1/logos/bab28c367e87d8cf",
 	}})
 	if verified.Action == ActionReject {

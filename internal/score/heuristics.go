@@ -52,6 +52,7 @@ type Enrichment struct {
 
 // BCID is one CallerAPI verify answer used during scoring.
 type BCID struct {
+	Number   string // the calling number CallerAPI was asked for
 	Verdict  string
 	Action   string
 	Reason   string
@@ -543,7 +544,7 @@ func (e *Engine) finish(s sipmsg.Snapshot, en Enrichment, reasons []Reason, tota
 		headers["X-Falcon-BCID"] = en.BCID.Verdict
 		if sig.BCIDName != "" {
 			headers["X-Falcon-BCID-Name"] = sig.BCIDName
-			if rpid := remotePartyID(sig.BCIDName, s.FromUser, s.FromHost); rpid != "" {
+			if rpid := remotePartyID(sig.BCIDName, en.BCID.Number, s.FromHost); rpid != "" {
 				headers["Remote-Party-ID"] = rpid
 			}
 		}

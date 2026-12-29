@@ -44,6 +44,8 @@ var (
 	reReceived = regexp.MustCompile(`(?i)[;,\s]received=([0-9a-f:.]+)`)
 	// The user part as a North American switch sends it without the 1.
 	reTenDigits = regexp.MustCompile(`^([2-9]\d\d[2-9]\d{6})(?:[;@]|$)`)
+	// The parameter that says that a number lacks its 1.
+	reContextOne = regexp.MustCompile(`(?i);phone-context=\+1([;@>]|$)`)
 )
 
 // Identity is the decoded STIR/SHAKEN PASSporT payload, without cert verify.
@@ -223,7 +225,13 @@ func (s Snapshot) Callers() (from, asserted, party string) {
 	full := func(raw, user string) string {
 		_, uri := findURI(raw)
 		m := reTenDigits.FindStringSubmatch(uri)
-		if m == nil || user == s.Identity.OrigTN || strings.Contains(strings.ToLower(raw), "phone-context") {
+		own := raw
+		if _, behind, ok := strings.Cut(raw, uri+">"); ok {
+			// The next address of a list says nothing about this one.
+			behind, _, _ = strings.Cut(behind, ",")
+			own = uri + ">" + behind
+		}
+		if m == nil || user == s.Identity.OrigTN || strings.Contains(strings.ToLower(reContextOne.ReplaceAllString(own, "$1")), "phone-context") {
 			return user
 		}
 		switch n := "+1" + m[1]; n {

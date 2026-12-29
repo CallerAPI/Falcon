@@ -336,6 +336,14 @@ Fixed
   `Remote-Party-ID`, or the other way round, are no mismatch any more. Your
   rules and the spam list find such a caller too. With a plus, ten digits are a
   number abroad and still do not match.
+- Business Caller ID and live reputation are asked for the number with its 1 when
+  a valid signature names a caller with ten digits. Before, Business Caller ID
+  was asked for a number abroad, and most of these signed calls were rejected
+  with `bcid_spoofed`. Without a valid signature, Falcon asks for the digits as
+  the switch sent them. `Remote-Party-ID` holds the number that was asked for.
+- Ten digits with `phone-context=+1` are read as a number without its 1. Any
+  other `phone-context` counts only in the address that Falcon reads, and not in
+  a second one in the same header.
 - A listed Mexican caller is found on the spam list when the switch sends the
   old form, with a 1 between 52 and the ten digits. The list holds the number
   without that 1. Before, such a call passed `FALCON_SPAM_FEED`, and

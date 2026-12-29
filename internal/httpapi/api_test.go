@@ -562,7 +562,8 @@ func TestListsFindACallerWithTenDigits(t *testing.T) {
 		}
 		raw := strings.Replace(cleanInvite("4155550100", "Acme-SBC/1.0"), "Max-Forwards:", tc.headers+"Max-Forwards:", 1)
 		if got := screen(t, srv, "198.51.100.20", raw).Headers["X-Falcon-Reasons"]; got != tc.want {
-			t.Errorf("deny %q, allow %q, spam %q, signed %t: %s, want %s", tc.deny, tc.allow, tc.spam, tc.headers == signed, got, tc.want)
+			header := map[string]string{signed: "signed", asserted: "asserted", claimed: "claimed", forged: "forged"}[tc.headers]
+			t.Errorf("deny %q, allow %q, spam %q, header %q: %s, want %s", tc.deny, tc.allow, tc.spam, header, got, tc.want)
 		}
 	}
 

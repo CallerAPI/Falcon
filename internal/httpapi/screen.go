@@ -286,23 +286,32 @@ func (s *Server) enrich(ctx context.Context, snap sipmsg.Snapshot) (score.Enrich
 			en.IP = &score.IPIntel{Provider: m.Provider, Risk: string(m.Risk), Tags: m.Tags}
 		}
 	}
+	// Any caller can claim the 1 in a header. Only a valid signature for the
+	// number with the 1 clears the ten digits as sent.
+	proven := en.Shaken != nil && en.Shaken.Verstat == shaken.VerstatPassed && caller == snap.Identity.OrigTN
 	if s.Feed != nil && s.Cfg.FeedEnabled() {
-		// Any caller can claim the 1 in a header. Only a valid signature for
-		// the number with the 1 clears the ten digits as sent.
-		proven := en.Shaken != nil && en.Shaken.Verstat == shaken.VerstatPassed && caller == snap.Identity.OrigTN
 		en.FeedHit = s.Feed.Contains(caller) || !proven && s.Feed.Contains(snap.FromUser)
+	}
+	// Else CallerAPI is asked for the number as sent. With a plus, ten digits
+	// are a number abroad.
+	number, called := snap.FromAsSent(), snap.ToUser
+	if proven {
+		number = caller
+		if full := "+1" + strings.TrimPrefix(called, "+"); slices.Contains(snap.Identity.DestTN, full) {
+			called = full
+		}
 	}
 	if s.Live != nil && s.Cfg.FirewallEnabled() && snap.FromUser != "" {
 		fctx, fcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		if lu, err := s.Live.Lookup(fctx, snap.FromAsSent()); err == nil {
+		if lu, err := s.Live.Lookup(fctx, number); err == nil {
 			en.FirewallSpam = lu.IsSpam || lu.SpamScore >= 70
 		}
 		fcancel()
 	}
 	if s.Live != nil && s.Cfg.BCIDEnabled() && snap.FromUser != "" && snap.ToUser != "" {
 		vctx, vcancel := context.WithTimeout(ctx, 800*time.Millisecond)
-		if v, err := s.Live.Verify(vctx, snap.FromUser, snap.ToUser, snap.BCIDAssertion); err == nil && v.Verdict != "" {
-			row := &score.BCID{Verdict: v.Verdict, Action: v.Action, Reason: v.Reason}
+		if v, err := s.Live.Verify(vctx, number, called, snap.BCIDAssertion); err == nil && v.Verdict != "" {
+			row := &score.BCID{Number: number, Verdict: v.Verdict, Action: v.Action, Reason: v.Reason}
 			if v.Identity != nil {
 				row.Name = v.Identity.Name
 				row.Verified = v.Identity.Verified

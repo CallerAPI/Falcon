@@ -413,6 +413,16 @@ func TestCallersTenDigits(t *testing.T) {
 		"<sip:3125550199@ex>":                                    false,
 		"<tel:3125550188;phone-context=+44>":                     false,
 		"<sip:3125550188;Phone-Context=+44@ex;user=phone>":       false,
+		"tel:3125550188;phone-context=+44":                       false,
+		"<tel:3125550188;phone-context=+1>":                      true,
+		"tel:3125550188;phone-context=+1;tag=1":                  true,
+		"<sip:3125550188;Phone-Context=+1@ex;user=phone>":        true,
+		"<tel:3125550188;phone-context=+1264>":                   false,
+		"<sip:3125550188@ex>;phone-context=+44":                  false,
+		"<sip:3125550188;x=a,b;phone-context=+44@ex>":            false,
+		"<tel:3125550188;phone-context=+1;phone-context=+44>":    false,
+		"<sip:3125550188@ex>, <tel:1;phone-context=+44>":         true,
+		"<tel:3125550188;phone-context=+44>, <sip:3125550188@x>": false,
 		"<sip:anonymous@ex>":                                     false,
 	} {
 		m, err := Parse("INVITE sip:x@ex SIP/2.0\r\nFrom: " + header + "\r\nP-Asserted-Identity: " + header + "\r\nRemote-Party-ID: " + header + "\r\n\r\n")

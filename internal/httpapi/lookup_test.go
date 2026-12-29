@@ -1,6 +1,10 @@
 package httpapi
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -41,6 +45,52 @@ func TestLiveLookupAsksForTheNumberAsSent(t *testing.T) {
 		screen(t, srv, "198.51.100.20", strings.Replace(cleanInvite("x", "ua"), "sip:x@ex", from, 1))
 		if asked != "/api/lookup/"+want {
 			t.Errorf("From <%s> asked %q, want /api/lookup/%s", from, asked, want)
+		}
+	}
+}
+
+// Ten digits get their 1 only from a valid signature. Any caller can write the
+// other headers. The switch gets the name with the number that was asked for.
+func TestCallerAPIIsAskedForTheSignedNumber(t *testing.T) {
+	var lookup string
+	var verify struct{ From, To string }
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			lookup = strings.TrimPrefix(r.URL.Path, "/api/lookup/")
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&verify)
+		_, _ = w.Write([]byte(`{"data":{"verdict":"unverified","action":"allow","identity":{"name":"Example Bank"}}}`))
+	}))
+	defer api.Close()
+	x5u, trust, leafKey := testSigner(t, "8181", "Gateway Eight LLC")
+	srv, _ := newTestServer(t)
+	srv.Verifier = testVerifier(trust)
+	srv.Cfg.VoiceFirewall, srv.Cfg.BCID, srv.Cfg.CallerAPIKey = true, true, "key"
+	srv.Live = &feed.Live{BaseURL: api.URL, APIKey: "key", HTTP: api.Client()}
+
+	const ten, full, abroad = "4155550100", "+1" + "4155550100", "+" + "4155550100"
+	const calledShort, calledFull = "5551212", "+1" + "5551212"
+	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signed, forged := "Identity: "+testIdentity(x5u, leafKey, "A")+"\r\n", "Identity: "+testIdentity(x5u, otherKey, "A")+"\r\n"
+	claimed := "P-Asserted-Identity: <sip:" + full + "@ex>\r\nRemote-Party-ID: <sip:" + full + "@ex>\r\n"
+	for _, tc := range []struct{ name, headers, from, to, wantFrom, wantTo string }{
+		{"signed", signed, ten, calledShort, full, calledFull},
+		{"signed, full numbers", signed, full, calledFull, full, calledFull},
+		{"signed, another caller", signed, "4155550199", calledShort, "4155550199", calledShort},
+		{"signed, plus and ten digits", signed, abroad, calledShort, abroad, calledShort},
+		{"forged", forged, ten, calledShort, ten, calledShort},
+		{"claimed", claimed, ten, calledShort, ten, calledShort},
+		{"not signed", "", ten, calledFull, ten, calledFull},
+	} {
+		raw := strings.Replace(cleanInvite(tc.from, "ua"), "Max-Forwards:", tc.headers+"Max-Forwards:", 1)
+		res := screen(t, srv, "198.51.100.20", strings.ReplaceAll(raw, calledFull, tc.to))
+		if verify.From != tc.wantFrom || verify.To != tc.wantTo || strings.TrimPrefix(lookup, "+") != strings.TrimPrefix(tc.wantFrom, "+") {
+			t.Errorf("%s: verify %+v, lookup %s, want %s to %s", tc.name, verify, lookup, tc.wantFrom, tc.wantTo)
+		}
+		if got := res.Headers["Remote-Party-ID"]; !strings.Contains(got, "<sip:"+tc.wantFrom+"@ex>") {
+			t.Errorf("%s: Remote-Party-ID %s, want %s", tc.name, got, tc.wantFrom)
 		}
 	}
 }
