@@ -324,12 +324,42 @@ Fixed
 - A signature counts only for the called number it names. Before, a caller ID
   copied with its signature to a call for any other number passed for 60
   seconds. Now such a call gets `No-TN-Validation`. A signature with no time
-  (`iat`) or no calling number (`orig`) fails. Before, both passed, and one
-  with no time never got old.
+  (`iat`) fails, and so does one with no calling number (`orig`) when the call
+  shows a caller ID. Before, both passed, and one with no time never got old.
 - Upgrade note: a signed call that was forwarded, or whose called number was
   changed before the switch asked Falcon, looks the same as such a copy. It
   now gets the 10 points of `shaken_unverifiable`. Before, it got none. A
   missing country code or a tech prefix makes no difference.
+- A signed emergency call passes when the Request-URI has `911`, `112` or an
+  address of the `urn:service:sos` family, such as `urn:service:sos.police`, in
+  small or capital letters. They all count as the same, whatever `To` says.
+  Behind FreeSWITCH, a service address in the Request-URI counts only when `To`
+  has one too, or `911` or `112`, because FreeSWITCH sends such a call to the user
+  of `To`. A signature for an emergency service counts for a name or for another
+  short number, such as `988`, only when `To` names an emergency service.
+- Upgrade note: another emergency number, such as `999`, does not count as the
+  same. A call to it with the service address signed gets the 10 points of
+  `shaken_unverifiable`. Before, it got none.
+- Upgrade note: `911` and `112` in the Request-URI are never read as an
+  extension. A signed call to an extension with one of these numbers, with the
+  signed number only in `To`, gets the 10 points of `shaken_unverifiable`.
+  Before, it got none, and neither did a signature copied to a call to `911`.
+- Upgrade note: with the FreeSWITCH adapter, a service address only in `To` does
+  not count. A call to a name or a host, with that address signed and only in
+  `To`, gets the 10 points of `shaken_unverifiable`. So does a call to a service
+  address with a name, a host or another short number in `To`. Before, they got
+  none.
+- On the call bridge, a signature counts for the number that Falcon calls. A
+  signed call to `911`, or to a number with a national zero, passes behind a tech
+  prefix too.
+- Upgrade note: on the call bridge, `To` counts only when the Request-URI has no
+  user part. A signed call to an extension or a name, with the signed number only
+  in `To`, gets the 10 points of `shaken_unverifiable`.
+- Kamailio before 6.0 sends `<null>` for a Request-URI that it can not read. The
+  number in `To` does not count for such a call, because the caller can write
+  such an address and `forward()` still sends the call there.
+- When `To` has `urn:service:sos` and the Request-URI has only a host, Falcon no
+  longer stores the digits of the host as the called number.
 - A caller ID with ten digits matches a signature for the same number with a 1
   in front. Before, such a call failed the check and the default profile
   rejected it. Ten digits in `From` and eleven in `P-Asserted-Identity` or

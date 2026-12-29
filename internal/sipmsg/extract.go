@@ -13,6 +13,9 @@ import (
 const (
 	quoted = `"(?:\\.|[^"\\])*"`
 	scheme = `(?:sips?|tel):`
+	// sosURN starts the address of each emergency service, such as
+	// urn:service:sos.police (RFC 5031).
+	sosURN = "urn:service:sos"
 )
 
 var (
@@ -44,6 +47,13 @@ var (
 	reReceived = regexp.MustCompile(`(?i)[;,\s]received=([0-9a-f:.]+)`)
 	// The user part as a North American switch sends it without the 1.
 	reTenDigits = regexp.MustCompile(`^([2-9]\d\d[2-9]\d{6})(?:[;@]|$)`)
+	// reSOS matches a To or a Request-URI whose address is an emergency
+	// service. The caller writes the name and the parameters, so the URN
+	// counts only in the first <>, or alone when no <> follows.
+	reSOS = regexp.MustCompile(`(?i)^\s*(?:(?:` + quoted + `|[^"<:]*)\s*<\s*` + sosURN + `(?:\.[a-z0-9.-]+)?\s*>|` +
+		sosURN + `(?:\.[a-z0-9.-]+)?\s*(?:;[^<]*)?$)`)
+	// FreeSWITCH gives sip:nobody@service:sos for urn:service:sos.
+	reNobody = regexp.MustCompile(`(?i)^sip:nobody@service:sos(?:\.|$)`)
 	// The parameter that says that a number lacks its 1.
 	reContextOne = regexp.MustCompile(`(?i);phone-context=\+1([;@>]|$)`)
 )
@@ -115,7 +125,7 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 	s.FromUser, s.FromHost = callerUserHost(s.FromRaw)
 	s.ToUser, s.ToHost = uriUserHost(s.ToRaw)
 	if s.ToUser == "" {
-		s.ToUser, s.ToHost = uriUserHost(s.RequestURI)
+		s.ToUser, s.ToHost = callerUserHost(s.RequestURI)
 	}
 	s.PAIUser, _ = callerUserHost(s.PAIRaw)
 	s.RPIDUser, _ = callerUserHost(s.RPIDRaw)
@@ -246,17 +256,46 @@ func (s Snapshot) Callers() (from, asserted, party string) {
 // Called is the number the call goes to. That is the Request-URI, because a
 // copied or forwarded call can still have the first number in To. To counts
 // when the Request-URI has an extension, an account name, or no user part.
-// Nothing behind the number is read: a copy can put the signed number in the
-// password or in a second URI.
-func (s Snapshot) Called() string {
+// 911 and 112 are no extension: a copy can go there too. Nothing behind the
+// number is read: a copy can put the signed number in the password or in a
+// second URI. An emergency call to a service URN gives urn:service:sos.
+// FreeSWITCH sends such a call to the user of To, so there To must name an
+// emergency service too. dialed is the user part that Falcon itself calls, or
+// empty when a switch routes the call.
+func (s Snapshot) Called(dialed string) string {
+	if user, _, _ := strings.Cut(dialed, ":"); user != "" {
+		return NormalizeE164(user)
+	}
+	to, raw := s.ToUser, s.ToRaw
+	if reNobody.MatchString(s.RequestURI) && !strings.Contains(raw, "@") {
+		// The FreeSWITCH adapter puts sip: in front of a To that has a URN. With
+		// an @, To is a sip: address that the caller wrote.
+		raw = strings.TrimPrefix(raw, "sip:")
+	}
+	if reSOS.MatchString(raw) {
+		to = sosURN
+	}
 	m := reBareURI.FindStringSubmatch(s.RequestURI)
 	if m == nil {
-		return s.ToUser
+		switch {
+		case reSOS.MatchString(s.RequestURI):
+			return sosURN
+		case strings.EqualFold(s.RequestURI, "<null>"):
+			// Kamailio before 6.0 writes this for an address that it can not
+			// read, and its forward() still sends the call there. The caller
+			// can write such an address, so To does not count.
+			return ""
+		}
+		return to
 	}
 	rest, _, _ := strings.Cut(m[2], ":")
+	switch number, _, _ := strings.Cut(rest, "@"); number {
+	case "911", "+911", "112", "+112":
+		return number
+	}
 	user, _ := splitCaller(m[1], rest)
 	if len(user) < 7 || unicode.IsLetter(rune(rest[0])) {
-		return s.ToUser
+		return to
 	}
 	return user
 }

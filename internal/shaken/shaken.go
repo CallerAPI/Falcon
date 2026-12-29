@@ -202,7 +202,8 @@ func New(trust *TrustStore, opts Options) *Verifier {
 // Verify checks one Identity header value. fromTN and called are the numbers
 // of the SIP message. An empty fromTN means the caller is hidden: no number is
 // validated, so the result is No-TN-Validation at best. The same goes for a
-// signature that does not name the called number.
+// signature that does not name the called number. called can be the service
+// URN of an emergency call.
 func (v *Verifier) Verify(ctx context.Context, identity, fromTN, called string) Result {
 	start := v.Now()
 	r := Result{Verstat: VerstatNone}
@@ -284,11 +285,11 @@ func (v *Verifier) Verify(ctx context.Context, identity, fromTN, called string) 
 	} else if r.OrigTN != "" {
 		r.OrigMatch = digits(fromTN) == r.OrigTN
 	}
-	// An emergency call goes to a service URN. It has no called number, or a
-	// short one such as 911.
-	r.DestMatch = len(digits(called)) <= 3 && slices.Contains(body.Dest.URI, "urn:service:sos")
+	// The signature and the switch can name an emergency service in two ways.
+	sos := emergency(called)
+	r.DestMatch = sos && slices.ContainsFunc(body.Dest.URI, emergency)
 	for _, d := range r.DestTN {
-		r.DestMatch = r.DestMatch || sameNumber(d, called)
+		r.DestMatch = r.DestMatch || sameNumber(d, called) || sos && emergency(d)
 	}
 
 	// Anything below here can fail the call. Everything above only
@@ -680,6 +681,14 @@ func sameNumber(a, b string) bool {
 	a, b = strings.TrimLeft(digits(a), "0"), strings.TrimLeft(digits(b), "0")
 	n := min(len(a), len(b), 10)
 	return n >= 7 && a[len(a)-n:] == b[len(b)-n:] || n > 0 && a == b
+}
+
+// emergency reports whether a called address is an emergency service: a
+// service URN of the sos family, which has no case (RFC 5031), or 911 or 112,
+// the numbers that RFC 9027 names.
+func emergency(called string) bool {
+	called = strings.TrimPrefix(strings.ToLower(called), "+")
+	return called == "911" || called == "112" || called == "urn:service:sos" || strings.HasPrefix(called, "urn:service:sos.")
 }
 
 func firstNonEmpty(vals ...string) string {

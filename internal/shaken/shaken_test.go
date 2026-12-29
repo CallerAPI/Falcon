@@ -235,6 +235,7 @@ func TestVerifyWithoutACallingNumber(t *testing.T) {
 		{"right number", good, "+14155550100", VerstatPassed, trusted},
 		{"wrong number", good, "+14155550199", VerstatFailed, trusted},
 		{"no number", good, "", VerstatNone, trusted},
+		{"no number, none signed", p.passport(t, srv.URL, "A", "", "15551212", now), "", VerstatNone, trusted},
 		{"no number, old signature", stale, "", VerstatFailed, trusted},
 		{"no number, forged signature", forged, "", VerstatFailed, trusted},
 		{"no number, untrusted signer", good, "", VerstatFailed, untrusted},
@@ -262,7 +263,8 @@ func TestVerifyComparesTheCalledNumber(t *testing.T) {
 	now := time.Now().Unix()
 	const caller, us, uk, fr = "13125550188", "14155550100", "442079460018", "33199001234"
 	tn := func(numbers ...string) map[string][]string { return map[string][]string{"tn": numbers} }
-	sos := map[string][]string{"uri": {"urn:service:sos"}}
+	uri := func(addresses ...string) map[string][]string { return map[string][]string{"uri": addresses} }
+	sos := uri("urn:service:sos")
 
 	for _, tc := range []struct {
 		name   string
@@ -291,10 +293,22 @@ func TestVerifyComparesTheCalledNumber(t *testing.T) {
 		{"empty claim", tn(), "", VerstatNone},
 		{"empty number", tn(""), "", VerstatNone},
 		{"no claim", nil, us, VerstatNone},
-		{"emergency", sos, "", VerstatPassed},
-		{"emergency, 911 in To", sos, "911", VerstatPassed},
+		{"emergency", sos, "urn:service:sos", VerstatPassed},
+		{"emergency, 911 called", sos, "911", VerstatPassed},
+		{"emergency, 911 called with a plus", sos, "+911", VerstatPassed},
+		{"emergency, 112 called", sos, "112", VerstatPassed},
+		{"emergency, 911 signed", tn("911"), "urn:service:sos", VerstatPassed},
+		{"emergency, one service of the family", uri("urn:service:sos.police"), "urn:service:sos", VerstatPassed},
+		{"emergency, upper case", uri("URN:Service:SOS.Police"), "911", VerstatPassed},
+		{"emergency, second address", uri("sip:alice@example.com", "urn:service:sos"), "911", VerstatPassed},
+		{"emergency, no called address", sos, "", VerstatNone},
 		{"emergency, copied to a number", sos, us, VerstatNone},
-		{"other address", map[string][]string{"uri": {"sip:alice@example.com"}}, "", VerstatNone},
+		{"emergency, copied to a short number", sos, "988", VerstatNone},
+		{"emergency, copied to a name", sos, "alice", VerstatNone},
+		{"other service", uri("urn:service:counseling"), "urn:service:sos", VerstatNone},
+		{"name that starts like the service", uri("urn:service:sosta"), "urn:service:sos", VerstatNone},
+		{"number signed, emergency called", tn(us), "urn:service:sos", VerstatNone},
+		{"other address", uri("sip:alice@example.com"), "", VerstatNone},
 	} {
 		id := p.sign(t, srv.URL, map[string]any{"attest": "A", "iat": now, "orig": map[string]string{"tn": caller}, "dest": tc.dest})
 		r := v.Verify(context.Background(), id, "+"+caller, tc.called)

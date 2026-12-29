@@ -37,7 +37,7 @@ type ScreenRequest struct {
 	// inbound.
 	Usual string `json:"-"`
 	// Called is the dialed number without a tech prefix. The bridge sets
-	// it. Empty means the To header.
+	// it. Empty means that only the message names it.
 	Called     string            `json:"-"`
 	Method     string            `json:"method"`
 	RequestURI string            `json:"request_uri"`
@@ -121,7 +121,7 @@ func (s *Server) Screen(ctx context.Context, req ScreenRequest) (score.Result, e
 	}
 	snap := sipmsg.SnapshotFrom(msg, req.SourceIP)
 	snap.SDPUnknown = offerUnknown(req)
-	en, verification := s.enrich(ctx, snap)
+	en, verification := s.enrich(ctx, snap, req.Called)
 	signed := s.switchSigning(ctx, snap, req.Signing)
 	en.SwitchSigns = signed != nil
 	en.Network = s.network(en, fingerprint.Compute(msg))
@@ -240,8 +240,8 @@ func (s *Server) hold(ctx context.Context, res score.Result) score.Result {
 }
 
 // enrich gathers everything outside the SIP message: verification, operator
-// rules, IP intel, and the paid CallerAPI signals.
-func (s *Server) enrich(ctx context.Context, snap sipmsg.Snapshot) (score.Enrichment, *shaken.Result) {
+// rules, IP intel, and the paid CallerAPI signals. dialed is req.Called.
+func (s *Server) enrich(ctx context.Context, snap sipmsg.Snapshot, dialed string) (score.Enrichment, *shaken.Result) {
 	en := score.Enrichment{
 		FeedEnabled: s.Cfg.FeedEnabled(),
 		FirewallOn:  s.Cfg.FirewallEnabled(),
@@ -258,7 +258,7 @@ func (s *Server) enrich(ctx context.Context, snap sipmsg.Snapshot) (score.Enrich
 		if score.IsAnonymous(from) {
 			from = ""
 		}
-		res := s.Verifier.Verify(ctx, snap.Identity.Raw, from, snap.Called())
+		res := s.Verifier.Verify(ctx, snap.Identity.Raw, from, snap.Called(dialed))
 		verification = &res
 		en.Shaken = &score.Shaken{
 			Verstat:    res.Verstat,

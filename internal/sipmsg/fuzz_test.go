@@ -19,7 +19,8 @@ func FuzzParse(f *testing.F) {
 			return
 		}
 		s := SnapshotFrom(m, "203.0.113.9")
-		_ = s.Called()
+		_ = s.Called("")
+		_ = s.Called(raw)
 		_, _, _ = s.Callers()
 		_ = m.Get("to")
 		_ = m.All("via")

@@ -169,15 +169,110 @@ func TestCalledReadsTheRequestURIFirst(t *testing.T) {
 		"sip:10.0.0.5:5060;transport=udp":                    to,
 		"sip:pbx.example;lr":                                 to,
 		"sip:@10.0.0.5":                                      to,
-		"urn:service:sos":                                    to,
+		"urn:service:sos":                                    "urn:service:sos",
+		"URN:Service:SOS.police":                             "urn:service:sos",
+		"urn:service:counseling":                             to,
+		"<null>":                                             "",
 		"*":                                                  to,
+		// 911 and 112 are called numbers, although they are short.
+		"sip:911@10.0.0.5:5060":              "911",
+		"sips:+911@pbx.example;user=phone":   "+911",
+		"tel:112;phone-context=+1":           "112",
+		"tel:+112":                           "+112",
+		"sip:911:" + to + "@pbx.example":     "911",
+		"sip:911;isub=" + to + "@10.0.0.5":   "911",
+		"sip:alice911@pbx.example":           to,
+		"sip:1-alice-112@pbx.example":        to,
+		"sip:9110@pbx.example":               to,
+		"sip:999@pbx.example":                to,
+		"sip:pbx.example;x=sip:911@10.0.0.5": to,
+		// What FreeSWITCH gives for a service URN, and for a host alone. It
+		// sends each of these calls to the number in To.
+		"sip:nobody@service:sos":        to,
+		"sip:nobody@Service:SOS.police": to,
+		"sip:nobody@service:sosta":      to,
+		"sip:nobody@service:counseling": to,
+		"sip:nobody@10.0.0.5:5080":      to,
 	} {
 		m, err := Parse("INVITE " + uri + " SIP/2.0\r\nTo: <sip:" + to + "@pbx.example>\r\n\r\n")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := SnapshotFrom(m, "10.0.0.5").Called(); got != want {
+		if got := SnapshotFrom(m, "10.0.0.5").Called(""); got != want {
 			t.Errorf("%s: %q, want %q", uri, got, want)
+		}
+	}
+}
+
+// The bridge calls the user part of the Request-URI without a tech prefix, so
+// neither To nor the prefix counts. For a:b:c@host sipgo gives the user a:b.
+func TestCalledIsWhatTheBridgeDials(t *testing.T) {
+	const signed, dialed = "14155550100", "+14155550177"
+	m, err := Parse("INVITE sip:9991911@10.0.0.5 SIP/2.0\r\nTo: <sip:" + signed + "@pbx.example>\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for user, want := range map[string]string{
+		dialed:                       dialed,
+		dialed + ":" + signed:        dialed,
+		dialed + ";isub=1:" + signed: dialed,
+		"911":                        "911",
+		"1001":                       "1001",
+		"alice":                      "alice",
+		"":                           "9991911",
+	} {
+		if got := SnapshotFrom(m, "10.0.0.5").Called(user); got != want {
+			t.Errorf("%s: %q, want %q", user, got, want)
+		}
+	}
+}
+
+// An emergency call can have a service URN in To. A host in the Request-URI is
+// no called number then.
+func TestCalledEmergencyService(t *testing.T) {
+	const number = "+14155550177"
+	for _, tc := range []struct{ uri, to, called, toUser string }{
+		{"urn:service:sos", "<urn:service:sos>", "urn:service:sos", ""},
+		{"urn:service:sos", "<sip:911@pbx.example>", "urn:service:sos", "911"},
+		{"sip:911@pbx.example", "<urn:service:sos.police>;tag=1", "911", "911"},
+		{"sip:10.0.0.7:5060", "<urn:service:sos>", "urn:service:sos", ""},
+		{"sip:esrp.example", `"Police" <URN:service:sos.police>`, "urn:service:sos", ""},
+		{"sip:psap@esrp.example", "<urn:service:sos>", "urn:service:sos", "psap"},
+		{"sip:" + number + "@esrp.example", "<urn:service:sos>", number, number},
+		{"sip:" + number + "@h;x=<urn:service:sos>", "<sip:911@pbx.example>", number, "911"},
+		// The caller writes the name and the parameters of To. A service URN
+		// there is not the address, and a longer name is another service.
+		{"sip:s@pbx.example", `"urn:service:sos" <sip:` + number + `@pbx.example>`, number, number},
+		{"sip:s@pbx.example", "urn:service:sos <sip:" + number + "@pbx.example>", number, number},
+		{"sip:s@pbx.example", "<sip:" + number + "@pbx.example>;x=urn:service:sos", number, number},
+		{"sip:s@pbx.example", "urn:service:sos;x=<sip:" + number + "@pbx.example>", "s", "s"},
+		{"sip:s@pbx.example", "sip:" + number + "@pbx.example <urn:service:sos>", number, number},
+		{"sip:988@pbx.example", "<urn:service:sosta>", "988", "988"},
+		{"urn:service:sosta", "<sip:" + number + "@pbx.example>", number, number},
+		{"urn:service:sos;x=y", "<URN:service:sos.animal-control> ;tag=1", "urn:service:sos", ""},
+		// What the FreeSWITCH adapter gives. FreeSWITCH calls the user of To, so
+		// the URN counts only when To names an emergency service too.
+		{"sip:nobody@service:sos", "sip:<urn:service:sos>", "urn:service:sos", "urnservicesos"},
+		{"sip:nobody@service:sos", "sip:urn:service:sos", "urn:service:sos", "urnservicesos"},
+		{"sip:nobody@Service:SOS.police", "sip:Police <URN:Service:SOS.police>", "urn:service:sos", "police"},
+		{"sip:nobody@service:sos", `sip:"Police" <urn:service:sos>`, "urn:service:sos", "nobody"},
+		{"sip:nobody@service:sos", "<sip:911@pbx.example>", "911", "911"},
+		{"sip:nobody@service:sos", "<sip:" + number + "@pbx.example>", number, number},
+		{"sip:nobody@service:sos", "<tel:" + number + ">", number, number},
+		{"sip:nobody@service:sos.police", "<sip:1001@pbx.example>", "1001", "1001"},
+		{"sip:nobody@service:sos", "<sip:alice@pbx.example>", "alice", "alice"},
+		{"sip:nobody@service:sos", `"urn:service:sos" <sip:` + number + `@pbx.example>`, number, number},
+		{"sip:nobody@service:sos", "sip:" + number + "@pbx.example <urn:service:sos>", number, number},
+		{"sip:nobody@service:sos", "sip:<urn:service:sosta>", "urnservicesosta", "urnservicesosta"},
+		{"sip:nobody@service:sosta", "sip:<urn:service:sos>", "urnservicesos", "urnservicesos"},
+		{"sip:nobody@pbx.example", "sip:<urn:service:sos>", "urnservicesos", "urnservicesos"},
+	} {
+		m, err := Parse("INVITE " + tc.uri + " SIP/2.0\r\nTo: " + tc.to + "\r\n\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := SnapshotFrom(m, "10.0.0.5"); s.Called("") != tc.called || s.ToUser != tc.toUser {
+			t.Errorf("%s, To %s: called %q, ToUser %q, want %q and %q", tc.uri, tc.to, s.Called(""), s.ToUser, tc.called, tc.toUser)
 		}
 	}
 }

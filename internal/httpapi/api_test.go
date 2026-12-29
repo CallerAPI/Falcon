@@ -458,6 +458,8 @@ func TestSignatureCopiedToAnotherCalledNumber(t *testing.T) {
 		{signed, third, shaken.VerstatPassed},
 		{"sip:s@ex", signed, shaken.VerstatPassed},
 		{"sip:s@ex", third, shaken.VerstatNone},
+		{"<null>", signed, shaken.VerstatNone},
+		{"sip:911@ex", signed, shaken.VerstatNone},
 	} {
 		raw := strings.Replace(cleanInvite("+14155550100", "Acme-SBC/1.0"), "Max-Forwards:", "Identity: "+identity+"\r\nMax-Forwards:", 1)
 		raw = strings.Replace(raw, "INVITE "+signed, "INVITE "+tc.uri, 1)
@@ -466,6 +468,15 @@ func TestSignatureCopiedToAnotherCalledNumber(t *testing.T) {
 		if res.Signals.Verstat != tc.want || res.Action != score.ActionAllow || hasReason(res, "shaken_verify_failed") ||
 			hasReason(res, "shaken_unverifiable") != (tc.want == shaken.VerstatNone) {
 			t.Errorf("Request-URI %s, To %s: %s, %s, reasons %+v", tc.uri, tc.to, res.Signals.Verstat, res.Action, res.Reasons)
+		}
+	}
+
+	// The bridge names the number that it calls. To does not count then.
+	raw := strings.Replace(cleanInvite("+14155550100", "Acme-SBC/1.0"), "Max-Forwards:", "Identity: "+identity+"\r\nMax-Forwards:", 1)
+	for called, want := range map[string]string{"15551212": shaken.VerstatPassed, "15551299": shaken.VerstatNone, "1001": shaken.VerstatNone, "": shaken.VerstatPassed} {
+		res, err := srv.Screen(t.Context(), ScreenRequest{RawSIP: raw, SourceIP: "198.51.100.20", Called: called})
+		if err != nil || res.Signals.Verstat != want {
+			t.Errorf("called %q: %s, want %s, error %v", called, res.Signals.Verstat, want, err)
 		}
 	}
 }

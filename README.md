@@ -974,6 +974,22 @@ from another call, and so does a toll-free number that was changed to its
 routing number. Such a call does not fail. It gets `No-TN-Validation` and 10
 points. If your switch changes the called number, let it ask Falcon first.
 
+On the call bridge, the called number is the one that Falcon calls. `To` counts
+there only when the Request-URI has no user part.
+
+For an emergency call, `911`, `112` and each address of the `urn:service:sos`
+family, such as `urn:service:sos.police`, count as the same. In the Request-URI
+they count whatever `To` says, so `911` and `112` are never read as an
+extension.
+
+FreeSWITCH is different for a service address. It sends a call to one to the
+user of `To`, or back to the number in `From` when `To` has no user. So behind
+FreeSWITCH, a service address in the Request-URI counts only when `To` has one
+too, or `911` or `112`. With the FreeSWITCH adapter, a service address only in
+`To` does not count. Asterisk 20.9.3 with PJSIP does not take a call with a
+`urn:` address, so Falcon does not see one there. Other versions of Asterisk are
+not tested.
+
 Falcon compares the signed calling number with `P-Asserted-Identity`, or with
 `From` when that header is missing or hides the number. Ten digits also match
 the signed number with a 1 in front, because North American switches often leave

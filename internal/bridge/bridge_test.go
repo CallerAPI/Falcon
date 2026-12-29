@@ -394,6 +394,8 @@ func (sw *fakeSwitch) invite(ctx context.Context, bridge string, rtpPort int, ex
 	for _, h := range extra {
 		req.AppendHeader(h)
 	}
+	// sipgo picks a random number, which can be 0. No request is older then.
+	req.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.INVITE})
 	req.SetBody(sdpFor(rtpPort))
 	req.SetTransport(strings.ToUpper(sw.proto))
 	dlg, err := sw.dua.WriteInvite(ctx, req)
@@ -2387,6 +2389,12 @@ func TestVendorRouteLabelsStripsAndCarriesCleanCalls(t *testing.T) {
 	in := <-h.sw.legBs
 	if in.req.Recipient.User != "550100" {
 		t.Fatalf("longest prefix not stripped: %s", in.req.Recipient.User)
+	}
+	h.screen.mu.Lock()
+	called := h.screen.last.Called
+	h.screen.mu.Unlock()
+	if called != in.req.Recipient.User {
+		t.Fatalf("screened %q, called %q", called, in.req.Recipient.User)
 	}
 	_ = dlgA.Bye(ctx)
 	callID := callIDOf(dlgA.InviteRequest)
