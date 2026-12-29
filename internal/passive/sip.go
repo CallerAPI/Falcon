@@ -3,6 +3,8 @@ package passive
 import (
 	"bytes"
 	"encoding/base64"
+
+	"github.com/callerapi/falcon/internal/sipmsg"
 )
 
 // message is the few fields a call record needs. The scorer on the call path
@@ -57,9 +59,12 @@ func parse(b []byte) (m message, ok bool) {
 		case is(name, "call-id", 'i'):
 			m.callID = value
 		case is(name, "from", 'f'):
-			m.from = user(value)
+			// A gateway writes its address here when a call has no caller ID.
+			if part, host := user(value); !host {
+				m.from = part
+			}
 		case is(name, "to", 't'):
-			m.to = user(value)
+			m.to, _ = user(value)
 			m.toTag = bytes.Contains(value, []byte(";tag="))
 		case is(name, "cseq", 0):
 			if i := bytes.LastIndexByte(value, ' '); i >= 0 {
@@ -111,20 +116,24 @@ func cutLine(b []byte) (line, rest []byte) {
 }
 
 // user returns the user part of the SIP or tel URI in a From or To value, cut
-// to 32 bytes, because the sender picks its length and it is kept.
-func user(v []byte) []byte {
+// to 32 bytes, because the sender picks its length and it is kept. host reports
+// a SIP URI that has only an address or a domain, as in <sip:10.0.0.5>.
+func user(v []byte) (part []byte, host bool) {
 	// A display name may hold anything, so start after it.
 	if i := bytes.LastIndexByte(v, '<'); i >= 0 {
 		v = v[i+1:]
 	}
-	_, v, ok := bytes.Cut(v, []byte(":"))
+	scheme, v, ok := bytes.Cut(v, []byte(":"))
 	if !ok {
-		return nil
+		return nil, false
 	}
-	if i := bytes.IndexAny(v, "@;>"); i >= 0 {
+	i := bytes.IndexAny(v, "@;>")
+	at := i >= 0 && v[i] == '@'
+	if i >= 0 {
 		v = v[:i]
 	}
-	return v[:min(len(v), 32)]
+	host = !at && !bytes.EqualFold(scheme, []byte("tel")) && sipmsg.IsHost(string(v))
+	return v[:min(len(v), 32)], host
 }
 
 // origid reads the origid claim of a PASSporT. The signature is not checked

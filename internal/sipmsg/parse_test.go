@@ -246,8 +246,9 @@ func TestCallerIsTheAddressAndNotTheName(t *testing.T) {
 func TestCallerWithoutAUserPart(t *testing.T) {
 	for uri, want := range map[string]string{
 		`"anonymous" <sip:10.0.0.5>;tag=1`:      "",
-		"<sip:142.250.180.14:5060>;tag=1":       "",
-		"<sip:[2001:470::5]>;tag=1":             "",
+		"<sip:203.0.113.14:5060>;tag=1":         "",
+		"<sip:[2001:db8::5]>;tag=1":             "",
+		"<sip:[::1]>;tag=1":                     "",
 		"<sips:gw1.carrier.example>;tag=1":      "",
 		"<sip:gw.carrier.example;isup-oli=0>":   "",
 		"<sip:localhost:5060>":                  "",
@@ -271,6 +272,122 @@ func TestCallerWithoutAUserPart(t *testing.T) {
 		}
 		if s.ToUser != "pbx.example" {
 			t.Errorf("%s: To %q", uri, s.ToUser)
+		}
+	}
+}
+
+// Remote-Party-ID names the calling or the called party. A gateway can send one
+// of each, in any order, in two headers or in one with a comma.
+func TestRemotePartyIDOfTheCalledParty(t *testing.T) {
+	const calling, called = "+1312" + "5550188", "+1415" + "5550100"
+	header := func(number, params string) string {
+		return "Remote-Party-ID: <sip:" + number + "@10.0.0.5>" + params + "\r\n"
+	}
+	named := func(name, number, params string) string {
+		return "Remote-Party-ID: " + name + " <sip:" + number + "@10.0.0.5>" + params + "\r\n"
+	}
+	rows := map[string]string{
+		header(calling, ";party=calling;privacy=full") + header(called, ";party=called;npi=1"): calling,
+		header(called, ";npi=1;Party=Called") + header(calling, ";party=calling"):              calling,
+		header(calling, ";screen=yes"):  calling,
+		header(called, ";party=called"): "",
+		"":                              "",
+		header(calling, ";party=calling;privacy=full, <sip:"+called+"@10.0.0.5>;party=called;npi=1"): calling,
+		header(called, `;party=called, "Doe, Jane" <sip:`+calling+"@10.0.0.5>;party=calling"):        calling,
+		header(called, ";party=called, <sip:"+called+"@10.0.0.5>;party=called"):                      "",
+		header(called, ";party=called, ,") + header(calling, ""):                                     calling,
+		// Only the parameter behind the address says which party it is.
+		named(`"party=called"`, calling, ";party=calling"):                                         calling,
+		named(`"a\";party=called"`, calling, ";screen=no, <sip:"+called+"@10.0.0.5>;party=called"): calling,
+		"Remote-Party-ID: <sip:" + calling + "@10.0.0.5;party=called;user=phone>;screen=no\r\n":    calling,
+		header(calling, ";party=called-name"):                                                      calling,
+		header(calling, `;x-party=called;note="a, b;party=called"`):                                calling,
+		header(calling, `;note="a\";party=called"`):                                                calling,
+		header(called, ";party = called") + header(calling, ""):                                    calling,
+		header(called, `;screen=no;party="called"`):                                                "",
+		header(called, ";party=called;info=<x>") + header(calling, ""):                             calling,
+		// A URI without <>.
+		"Remote-Party-ID: sip:" + called + "@10.0.0.5;party=called\r\n" + header(calling, ""):                         calling,
+		"Remote-Party-ID: sip:" + called + "@10.0.0.5;party=called, sip:" + calling + "@10.0.0.5;party=calling\r\n":   calling,
+		"Remote-Party-ID: sip:" + calling + "@10.0.0.5;party=calling, <sip:" + called + "@10.0.0.5>;party=called\r\n": calling,
+		"Remote-Party-ID: sip:" + calling + "@10.0.0.5, <sip:" + called + "@10.0.0.5>;party=called\r\n":               calling,
+		"Remote-Party-ID: <sip:1312,5550188@10.0.0.5>;party=calling\r\n":                                              calling,
+		// A quote or a < that does not close, as in the name 5" TV.
+		named(`"5" TV"`, called, ";party=called"):                                              "",
+		named(`"5" TV"`, called, ";party=called;info=<x>") + header(calling, ";party=calling"): calling,
+		header(called, `;party=called, "5" TV" <sip:`+calling+"@10.0.0.5>;party=calling"):      calling,
+		header(calling, `;party=calling, "5" TV" <sip:`+called+"@10.0.0.5>;party=called"):      calling,
+		named(`"x>;party=called;" 5"`, calling, ";party=calling"):                              calling,
+		header(called, `;note="a;party=called`) + header(calling, ""):                          calling,
+		header(called, `;party=called;note="a`) + header(calling, ""):                          calling,
+		"Remote-Party-ID: <sip:" + called + "@10.0.0.5;party=called\r\n" + header(calling, ""): calling,
+		// A name in front of a URI without <> is no form of SIP. The list is not read.
+		"Remote-Party-ID: Bob sip:" + called + "@10.0.0.5;party=called, <sip:" + calling + "@10.0.0.5>;party=calling\r\n": "",
+	}
+	const caller, callee, bare = "<sip:" + calling + "@10.0.0.5>", "<sip:" + called + "@10.0.0.5>", "sip:" + called + "@10.0.0.5"
+	// Each of these has the caller, whatever the next header says.
+	for _, value := range []string{
+		"Hotel:5, Lobby " + caller + ";party=calling",
+		"Ext: 101, Main " + caller + ";party=calling",
+		"Hotel 5:2, Lobby " + caller + ";party=calling",
+		`Hotel:5 "Bob", Jr ` + caller + ";party=calling",
+		"Hotel:5, Lobby " + caller + ";party=calling, " + callee + ";party=called",
+		"Smith, Bob; party=called " + caller + ";party=calling",
+		`"5" TV" <sip:` + calling + "@10.0.0.5;party=called;user=phone>;party=calling",
+		`"a;party=called;" <sip:` + calling + "@10.0.0.5",
+		"Bob;party=called; <sip:" + calling + "@10.0.0.5",
+		`"<sip:5@x>;party=called" ` + caller + ";party=calling",
+		callee + `;party=called, , "Bob" ` + caller + ";party=calling",
+		callee + ";party=called, " + bare + ";party=called, " + caller + ";party=calling",
+		"Smith, Bob; Sons " + callee + ";party=called, " + caller + ";party=calling",
+		"<sip:" + called + `@10.0.0.5;x=">;party=called, ` + caller + ";party=calling",
+		"sip:1415,5550100@10.0.0.5;party=called, " + caller + ";party=calling",
+		callee + ";note=a,b;party=called, " + caller + ";party=calling",
+		bare + ":5060;party=called, " + caller + ";party=calling",
+		"sip:" + called + "@[2001:db8::5]:5060;party=called, " + caller + ";party=calling",
+		"tel:" + called + ";phone-context=+1;party=called, <tel:" + calling + ">;party=calling",
+		bare + ";info=<x>;party=called, " + caller + ";party=calling",
+		bare + `;note="a, b";party=called, ` + caller + ";party=calling",
+	} {
+		rows["Remote-Party-ID: "+value+"\r\n"] = calling
+		rows["Remote-Party-ID: "+value+"\r\n"+header(called, "")] = calling
+	}
+	// Each of these is about the called party only, so the next header counts.
+	for _, value := range []string{
+		"Hotel:5 " + callee + ";party=called",
+		"Hotel:5, Lobby " + callee + ";party=called",
+		"Smith, Bob; Sons " + callee + ";party=called",
+		"sip:fake@x " + callee + ";party=called",
+		`CORP\bob ` + callee + ";party=called",
+		`"a\\" ` + callee + ";party=called",
+		`"a\\\" ` + callee + ";party=called",
+		callee + ";party=called, ,",
+		callee + ";party=called>",
+		callee + ";note=a,b;party=called",
+		callee + ";info=<x;party=called",
+		callee + `;info=<a">;party=called;b=<c">`,
+		"<sip:" + called + `@10.0.0.5;x=">;party=called;y=">"`,
+		"<sip:" + called + `@10.0.0.5;x="1">;party=called`,
+		`"Bob" <sip:` + called + "@10.0.0.5;party=called",
+		`"Bob\" ` + callee + ";party=called,",
+		`"5" TV" ` + callee + ";party=called,",
+		`"5" TV" ` + callee + `;party="called"`,
+		`"5" TV" ` + callee + `;party=called;note="x"`,
+		`"5" TV" ` + callee + `;party=called;screen="yes"`,
+		`"5" TV" ` + callee + `;note="x";party=called`,
+		"Bob " + bare + ";party=called",
+		"sip:1415,5550100@10.0.0.5;party=called",
+	} {
+		rows["Remote-Party-ID: "+value+"\r\n"] = ""
+		rows["Remote-Party-ID: "+value+"\r\n"+header(calling, "")] = calling
+	}
+	for headers, want := range rows {
+		m, err := Parse("INVITE sip:10.0.0.9 SIP/2.0\r\n" + headers + "\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := SnapshotFrom(m, "10.0.0.5").RPIDUser; got != want {
+			t.Errorf("%q: party %q, want %q", headers, got, want)
 		}
 	}
 }

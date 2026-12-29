@@ -278,7 +278,10 @@ func (v *Verifier) Verify(ctx context.Context, identity, fromTN, called string) 
 		}
 		r.Fresh = time.Duration(d)*time.Second <= v.Opts.MaxAge
 	}
-	if fromTN != "" && r.OrigTN != "" {
+	if fromTN == "" {
+		// The dashboard looks for this text.
+		r.Errors = append(r.Errors, "no calling number to compare with orig tn")
+	} else if r.OrigTN != "" {
 		r.OrigMatch = digits(fromTN) == r.OrigTN
 	}
 	// An emergency call goes to a service URN. It has no called number, or a
@@ -340,7 +343,6 @@ func (v *Verifier) Verify(ctx context.Context, identity, fromTN, called string) 
 	case fromTN == "":
 		// RFC 8224 6.2.4: the orig claim alone never names the caller, or a
 		// copied PASSporT would pass.
-		r.Errors = append(r.Errors, "no calling number to compare with orig tn")
 		if sound {
 			r.Verstat = VerstatNone
 		}

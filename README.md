@@ -314,8 +314,13 @@ Then:
   webhook fires at once with `customer_id`, `calling_number`, the
   customer's numbers, and `suggested_action`.
 - For a hidden caller ID, Falcon checks the number in
-  `P-Asserted-Identity`. Without it, Falcon rejects the call. A `From` with a
-  host and no user part, such as `<sip:10.0.0.5>`, is a hidden caller ID too.
+  `P-Asserted-Identity`. If that header names no caller, Falcon checks the one
+  in `Remote-Party-ID`. Of our adapters, only the Asterisk AGI script sends
+  that header. Without a number in one of them, Falcon rejects the call. A
+  `From` with a host and no user part, such as `<sip:10.0.0.5>`, is a hidden
+  caller ID too. Falcon takes the word of the switch for both headers. If your
+  switch removes `P-Asserted-Identity` from peers you do not trust, make it
+  remove `Remote-Party-ID` from them too.
 - Every call from the customer carries the account label, so Calls,
   alerts, and the traceback pack can be filtered by customer.
 - The alert watcher pages when a customer's reject rate crosses
@@ -759,7 +764,8 @@ Falcon through the switch's carrier routing.
      first `X-Falcon-Customer`, and it does not check the caller ID of a
      call marked `inbound`.
    - For a hidden caller ID, make the switch send the customer's number
-     in `P-Asserted-Identity`. Without it, Falcon rejects the call.
+     in `P-Asserted-Identity` or `Remote-Party-ID`. Without it, Falcon
+     rejects the call.
 
 ### Inbound calls
 

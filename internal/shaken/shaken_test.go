@@ -220,6 +220,11 @@ func TestVerifyWithoutACallingNumber(t *testing.T) {
 	parts, other := strings.Split(good, "."), strings.Split(p.passport(t, srv.URL, "A", "14155550199", "15551212", now), ".")
 	forged := strings.Join([]string{parts[0], other[1], parts[2]}, ".")
 	trusted, untrusted := newVerifier(trustWithRoot(p)), newVerifier(trustWithRoot(newPKI(t, "9999")))
+	head := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","ppt":"shaken","typ":"passport"}`))
+	unsigned := strings.Join([]string{head, parts[1], parts[2]}, ".")
+	expired := newVerifier(trustWithRoot(p))
+	expired.Now = func() time.Time { return p.leafCert.NotAfter.Add(time.Minute) }
+	later := p.passport(t, srv.URL, "A", "14155550100", "15551212", expired.Now().Unix())
 	revoked := newVerifier(trustWithRoot(p))
 	revoked.Trust.revoked[p.leafCert.SerialNumber.Text(16)] = struct{}{}
 
@@ -234,6 +239,8 @@ func TestVerifyWithoutACallingNumber(t *testing.T) {
 		{"no number, forged signature", forged, "", VerstatFailed, trusted},
 		{"no number, untrusted signer", good, "", VerstatFailed, untrusted},
 		{"no number, revoked signer", good, "", VerstatFailed, revoked},
+		{"no number, expired certificate", later, "", VerstatFailed, expired},
+		{"no number, no signature algorithm", unsigned, "", VerstatFailed, trusted},
 	} {
 		r := tc.v.Verify(context.Background(), tc.id, tc.from, "+15551212")
 		if r.Verstat != tc.want {

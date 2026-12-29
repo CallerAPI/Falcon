@@ -122,6 +122,50 @@ func TestVendorRefusalReachesTheCustomersCall(t *testing.T) {
 	}
 }
 
+// A gateway writes its own address in From when a call shows no caller ID. Read
+// as a number, 198.51.100.20 is one that can not exist.
+func TestAddressInFromIsNoCaller(t *testing.T) {
+	for from, want := range map[string]string{
+		"<sip:198.51.100.20>;tag=a":                               "",
+		`"a@b" <sip:198.51.100.20:5060>;tag=a`:                    "",
+		"<sip:[::1]:5060;transport=tcp>;tag=a":                    "",
+		"<sips:gw1.carrier.example>;tag=a":                        "",
+		"<sip:a-gateway-with-a-name-over-32-bytes.example>;tag=a": "",
+		"<sip:anonymous@198.51.100.20>;tag=a":                     "anonymous",
+		"<sip:198.51.100.20@pbx.example>;tag=a":                   "198.51.100.20",
+		"<sip:" + caller + ">;tag=a":                              caller,
+		"<TEL:49.30.12.34>;tag=a":                                 "49.30.12.34",
+		"<sip:alice>;tag=a":                                       "alice",
+	} {
+		sip := strings.Replace(msg(invite, "1", "INVITE", ""), fmt.Sprintf("\"A <b>\" <sip:%s@h>;tag=a", caller), from, 1)
+		sip = strings.Replace(sip, "<sip:"+callee+"@h>", "<sip:192.0.2.9>", 1)
+		m, ok := parse([]byte(sip))
+		if !ok || string(m.from) != want || string(m.to) != "192.0.2.9" {
+			t.Errorf("%s: from %q, want %q, to %q", from, m.from, want, m.to)
+		}
+	}
+
+	// All calls of this customer hide the caller ID. That is no made-up number.
+	e := risk.New()
+	tr := NewTracker([]netip.Prefix{netip.PrefixFrom(sw, 32)}, e.Add)
+	now := time.Now()
+	for i := range 2 * risk.MinCalls {
+		id := fmt.Sprint(i)
+		for _, s := range []string{msg(invite, id, "INVITE", ""), msg("BYE sip:x@h SIP/2.0", id, "BYE", "")} {
+			tr.Handle(packet(t, customer, sw, now, strings.Replace(s, "sip:"+caller+"@h", "sip:198.51.100.20", 1)))
+		}
+	}
+	got := e.Results(now)
+	if len(got) != 1 || got[0].Calls != 2*risk.MinCalls {
+		t.Fatalf("%+v", got)
+	}
+	for _, r := range got[0].Reasons {
+		if r.Family == "identity" {
+			t.Errorf("%+v", r)
+		}
+	}
+}
+
 func TestWhatARefusalMeans(t *testing.T) {
 	for _, c := range []struct {
 		line, extra         string

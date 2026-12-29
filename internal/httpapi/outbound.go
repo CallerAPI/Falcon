@@ -60,8 +60,7 @@ func (s *Server) direction(ctx context.Context, req ScreenRequest, snap sipmsg.S
 	said := strings.ToLower(strings.TrimSpace(req.Direction))
 	caller := snap.FromUser
 	if score.IsAnonymous(caller) {
-		// A hidden caller ID. The number is in P-Asserted-Identity.
-		caller = snap.PAIUser
+		caller = score.HiddenCaller(snap)
 	}
 	if id := strings.TrimSpace(req.Customer); id != "" {
 		cc := &score.CustomerCtx{ID: id}

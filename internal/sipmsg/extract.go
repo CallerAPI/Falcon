@@ -10,7 +10,10 @@ import (
 	"unicode"
 )
 
-const quoted = `"(?:\\.|[^"\\])*"`
+const (
+	quoted = `"(?:\\.|[^"\\])*"`
+	scheme = `(?:sips?|tel):`
+)
 
 var (
 	// reAddress matches a From, To or similar header that SIP switches read in
@@ -23,6 +26,18 @@ var (
 		`(?:[^"<;:]*|(?:[^"<;]*[ \t])?(?:` + quoted + `[^"<;]*)?)<(sips?|tel):([^>]+)>(?:[^"\\]|` + quoted + `)*)$`)
 	// reFirstPAI matches two values when the first one is a URI without <>.
 	reFirstPAI = regexp.MustCompile(`(?is)^(\s*[^,<"\s]+:[^,<"]+),.*`)
+	// reParty matches the first entry of a Remote-Party-ID value and the text
+	// behind its address: a URI at the start with an @ or a ; in it, or the first
+	// <URI>. A comma ends the entry only behind the address, outside quotes and
+	// <>. No two parts match the same text, so a long list is read once.
+	reParty = regexp.MustCompile(`(?is)^((?:[\s,]*` + scheme + `[^"<;@]*[;@]|(?:[^"<]|` + quoted + `)*<` + scheme + `[^>]*>)` +
+		`((?:[^",<]|` + quoted + `|<[^>]*>)*))(?:,|$)`)
+	// reToURI matches the text up to the first address, and the address if it
+	// stands in <>.
+	reToURI = regexp.MustCompile(`(?is)^.*?(?:<` + scheme + `[^>]*>|` + scheme + `)`)
+	// reCalled matches the parameter party=called behind an address, not the same
+	// text in quotes or in <>.
+	reCalled   = regexp.MustCompile(`(?is)^(?:(?:[^"<]|` + quoted + `|<[^>]*>)*?;)?\s*party\s*=\s*"?called(?:[^\w-]|$)`)
 	reScheme   = regexp.MustCompile(`(?i)(sips?|tel):`)
 	reBareURI  = regexp.MustCompile(`(?i)(sips?|tel):([^;>\s]+)`)
 	reViaHop   = regexp.MustCompile(`(?i)SIP/2\.0/`)
@@ -82,7 +97,7 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 		FromRaw:     m.Get("From"),
 		ToRaw:       m.Get("To"),
 		PAIRaw:      reFirstPAI.ReplaceAllString(m.Get("P-Asserted-Identity"), "$1"),
-		RPIDRaw:     m.Get("Remote-Party-ID"),
+		RPIDRaw:     callingParty(m.All("Remote-Party-ID")),
 		Contact:     m.Get("Contact"),
 		CallID:      m.Get("Call-ID"),
 		UserAgent:   m.Get("User-Agent"),
@@ -108,6 +123,45 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 		s.ContactHost = hostOnly(s.Contact)
 	}
 	return s
+}
+
+// callingParty returns the first Remote-Party-ID that is not about the called
+// party. An AudioCodes gateway can send one of each, and one header can hold
+// several with commas between them. A value without the word called is read
+// whole, as the other headers are.
+func callingParty(values []string) string {
+	for _, v := range values {
+		if !strings.Contains(strings.ToLower(v), "called") {
+			return v
+		}
+		for v != "" {
+			entry, params, rest := cutParty(v)
+			if !reCalled.MatchString(params) {
+				return entry
+			}
+			v = rest
+		}
+	}
+	return ""
+}
+
+// cutParty cuts the first entry off a Remote-Party-ID value. params is the text
+// from its address to the next one. Only that says which party it is.
+func cutParty(v string) (entry, params, rest string) {
+	plain := strings.NewReplacer(`"`, " ", "<", " ")
+	m := reParty.FindStringSubmatch(v)
+	if m == nil {
+		// A name in front of a URI without <>, or a quote or a < that does not
+		// close. findURI can still read one address here, so all text behind the
+		// first one counts, in quotes or not.
+		return v, plain.Replace(v[len(reToURI.FindString(v)):]), ""
+	}
+	entry, params, rest = m[1], m[2]+",", v[len(m[0]):]
+	next := reScheme.FindStringIndex(rest)
+	if next == nil {
+		return v, params + plain.Replace(rest), ""
+	}
+	return entry, params + rest[:next[0]], rest
 }
 
 func countViaHops(vias []string) int {
@@ -142,7 +196,7 @@ func callerUserHost(raw string) (user, host string) {
 }
 
 func splitCaller(scheme, rest string) (user, host string) {
-	if !strings.EqualFold(scheme, "tel") && !strings.Contains(rest, "@") && isHost(rest) {
+	if !strings.EqualFold(scheme, "tel") && !strings.Contains(rest, "@") && IsHost(rest) {
 		return "", ""
 	}
 	return splitUserHost(scheme, rest)
@@ -216,9 +270,9 @@ func findURI(raw string) (scheme, rest string) {
 	return "", ""
 }
 
-// isHost tells an address or a domain from a number or a name that stands in
+// IsHost tells an address or a domain from a number or a name that stands in
 // its place, as in <sip:+14155550100> and <sip:alice>.
-func isHost(s string) bool {
+func IsHost(s string) bool {
 	if i := strings.IndexAny(s, ";?"); i >= 0 {
 		s = s[:i]
 	}

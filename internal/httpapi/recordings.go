@@ -140,7 +140,7 @@ func (s *Server) ingestAudio(ctx context.Context, wav []byte, audioPath string, 
 	if sample.RepeatCount+1 >= 3 && s.Alerts != nil {
 		s.Alerts.FireNow(ctx, alerts.Fired{
 			Key: "repeat_recording:" + from, Severity: "critical",
-			Title:  fmt.Sprintf("%s is playing the same recording on every call", from),
+			Title:  fmt.Sprintf("%s is playing the same recording on every call", firstNonEmpty(from, "unknown")),
 			Detail: fmt.Sprintf("The opening of this call matches %d earlier clips in 24 hours. That is a prerecorded message, not a person. No model was needed to tell.", sample.RepeatCount),
 			Data:   map[string]any{"kind": "repeat_recording", "calling_number": from, "customer_id": ev.Customer, "repeat_count": sample.RepeatCount + 1, "event_id": ev.ID, "suggested_action": "block_number_and_review_customer"},
 		})

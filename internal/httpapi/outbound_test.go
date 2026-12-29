@@ -411,8 +411,8 @@ func TestDirectionCallsToACustomersNumberAreInbound(t *testing.T) {
 }
 
 // A hidden caller ID is anonymous in From, with the number in
-// P-Asserted-Identity. The customer check reads it there. A number in From is
-// what the callee sees, so P-Asserted-Identity never replaces it.
+// P-Asserted-Identity or Remote-Party-ID. The customer check reads it there. A
+// number in From is what the callee sees, so no other header replaces it.
 func TestHiddenCallerIDIsCheckedByItsAssertedNumber(t *testing.T) {
 	srv, _ := newTestServer(t)
 	const own, foreign = "+13125550100", "+18005551234"
@@ -420,18 +420,26 @@ func TestHiddenCallerIDIsCheckedByItsAssertedNumber(t *testing.T) {
 		t.Fatalf("customer: %d %s", w.Code, w.Body.String())
 	}
 	for _, tc := range []struct {
-		name, from, pai string
-		reject          bool
+		name, from, pai, rpid string
+		reject                bool
 	}{
-		{"hidden, own number", "anonymous", own, false},
-		{"hidden with another word, own number", "restricted", own, false},
-		{"hidden, number of someone else", "anonymous", foreign, true},
-		{"hidden, no number at all", "anonymous", "", true},
-		{"number of someone else in From, own number asserted", foreign, own, true},
+		{"hidden, own number", "anonymous", own, "", false},
+		{"hidden with another word, own number", "restricted", own, "", false},
+		{"hidden, number of someone else", "anonymous", foreign, "", true},
+		{"hidden, no number at all", "anonymous", "", "", true},
+		{"number of someone else in From, own number asserted", foreign, own, own, true},
+		{"hidden, own number in Remote-Party-ID only", "anonymous", "", own, false},
+		{"hidden, number of someone else in Remote-Party-ID only", "anonymous", "", foreign, true},
+		{"hidden, number of someone else asserted, own in Remote-Party-ID", "anonymous", foreign, own, true},
+		{"hidden in both, own number in Remote-Party-ID", "anonymous", "anonymous", own, false},
+		{"hidden in all three", "anonymous", "anonymous", "anonymous", true},
 	} {
 		body := outboundInvite(tc.from, "+14155550100", tc.name)
 		if tc.pai != "" {
 			body["headers"].(map[string]string)["P-Asserted-Identity"] = "<sip:" + tc.pai + "@10.0.0.5>"
+		}
+		if tc.rpid != "" {
+			body["headers"].(map[string]string)["Remote-Party-ID"] = "<sip:" + tc.rpid + "@10.0.0.5>;party=calling;screen=yes;privacy=full"
 		}
 		res := screenJSON(t, srv, body)
 		if hasReason(res, "caller_id_not_owned") != tc.reject || (res.Action == score.ActionReject) != tc.reject {
@@ -444,6 +452,15 @@ func TestHiddenCallerIDIsCheckedByItsAssertedNumber(t *testing.T) {
 	}
 	if _, cc := srv.direction(context.Background(), ScreenRequest{}, sipmsg.Snapshot{FromUser: foreign, PAIUser: own}); cc != nil {
 		t.Errorf("number of someone else in From, no customer named by the switch: customer %+v", cc)
+	}
+
+	// Remote-Party-ID can name the called party. That is not the caller.
+	in := outboundInvite("anonymous", own, "hidden-in")
+	delete(in, "direction")
+	delete(in, "customer")
+	in["headers"].(map[string]string)["Remote-Party-ID"] = "<sip:" + own + "@10.0.0.5>;party=called"
+	if res := screenJSON(t, srv, in); res.Signals.Direction != "inbound" || !hasReason(res, "anonymous_from_no_pai") {
+		t.Errorf("hidden call to a customer: direction %q, reasons %+v", res.Signals.Direction, res.Reasons)
 	}
 }
 
@@ -513,6 +530,22 @@ func TestNoCallerIDInTheSpoofAlert(t *testing.T) {
 	for deadline := time.Now().Add(5 * time.Second); hooks.len() == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 	}
 	if got := fmt.Sprint(hooks.snapshot()); !strings.Contains(got, "Outbound call from unknown was rejected") {
+		t.Errorf("webhook: %s", got)
+	}
+}
+
+// A clip with no caller ID gets a title that says so.
+func TestNoCallerIDInTheRepeatAlert(t *testing.T) {
+	srv, _ := newTestServer(t)
+	hooks := withHook(t, srv)
+	for i := range 3 {
+		if _, _, err := srv.ingestAudio(context.Background(), testWAV(1.0), "", store.Event{}, fmt.Sprintf("clip-%d", i), "", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for deadline := time.Now().Add(5 * time.Second); hooks.len() == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	}
+	if got := fmt.Sprint(hooks.snapshot()); !strings.Contains(got, "unknown is playing the same recording on every call") {
 		t.Errorf("webhook: %s", got)
 	}
 }

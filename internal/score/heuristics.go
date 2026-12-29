@@ -244,17 +244,16 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 	if strings.TrimSpace(s.FromRaw) == "" {
 		add("missing_from", "identity", "From header is missing", 40)
 	}
-	if IsAnonymous(from) && s.PAIUser == "" {
-		add("anonymous_from_no_pai", "identity", "Anonymous From without P-Asserted-Identity", 25)
+	if IsAnonymous(from) && HiddenCaller(s) == "" {
+		add("anonymous_from_no_pai", "identity", "Anonymous From with no caller in P-Asserted-Identity or Remote-Party-ID", 25)
 	}
-	// A hidden caller ID names no number, so it does not contradict one.
-	if !IsAnonymous(from) && numbersDiffer(caller, asserted) {
+	if numbersDiffer(caller, asserted) {
 		add("from_pai_mismatch", "identity", "From user does not match P-Asserted-Identity", 35)
 	}
-	if !IsAnonymous(from) && numbersDiffer(caller, party) {
+	if numbersDiffer(caller, party) {
 		add("from_rpid_mismatch", "identity", "From user does not match Remote-Party-ID", 20)
 	}
-	if hasPrivacyID(s.Privacy) && !IsAnonymous(from) && s.PAIUser != "" && numbersDiffer(caller, asserted) {
+	if hasPrivacyID(s.Privacy) && numbersDiffer(caller, asserted) {
 		add("privacy_id_spoof", "identity", "Privacy id with a From that does not match PAI", 25)
 	}
 
@@ -271,7 +270,7 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 		case "B":
 			add("shaken_attest_b", "shaken", "STIR/SHAKEN attestation B (partial)", 8)
 		}
-		if s.Identity.OrigTN != "" && numeric(from) && numbersDiffer(caller, s.Identity.OrigTN) {
+		if s.Identity.OrigTN != "" && numeric(from) && !sameNumber(caller, s.Identity.OrigTN) {
 			add("shaken_orig_mismatch", "shaken", "PASSporT orig tn does not match From", 40)
 		}
 		if s.Identity.IAT > 0 {
@@ -397,8 +396,8 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 	// argue with it.
 	if en.Direction == "outbound" && en.Customer != nil && en.Customer.Known && en.Customer.HasDIDs && !en.Customer.OwnsCaller {
 		presented := from
-		if IsAnonymous(from) && s.PAIUser != "" {
-			presented = "hidden caller ID " + s.PAIUser
+		if number := HiddenCaller(s); IsAnonymous(from) && number != "" {
+			presented = "hidden caller ID " + number
 		} else if from == "" {
 			presented = "no caller ID"
 		}
@@ -656,6 +655,18 @@ func IsAnonymous(user string) bool {
 	}
 }
 
+// HiddenCaller is the caller behind a hidden caller ID: the one in
+// P-Asserted-Identity, else in Remote-Party-ID. Cisco IOS by default, and
+// Asterisk with send_rpid=yes, send only the second one.
+func HiddenCaller(s sipmsg.Snapshot) string {
+	for _, user := range []string{s.PAIUser, s.RPIDUser} {
+		if !IsAnonymous(user) {
+			return user
+		}
+	}
+	return ""
+}
+
 func hasPrivacyID(p string) bool {
 	return strings.Contains(strings.ToLower(p), "id")
 }
@@ -679,8 +690,10 @@ func sameNumber(a, b string) bool {
 	return strings.TrimPrefix(a, "+") == strings.TrimPrefix(b, "+")
 }
 
+// numbersDiffer reports whether two headers name different callers. A hidden
+// caller ID names nobody, so it does not contradict a number.
 func numbersDiffer(a, b string) bool {
-	if a == "" || b == "" {
+	if IsAnonymous(a) || IsAnonymous(b) {
 		return false
 	}
 	if !numeric(a) || !numeric(b) {

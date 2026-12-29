@@ -343,6 +343,30 @@ Fixed
   Falcon still shows and stores the number as sent.
 - A hidden caller ID with a parameter, such as `<sip:anonymous;x=y@host>`, is
   read as hidden.
+- Falcon reads the caller behind a hidden caller ID from `Remote-Party-ID` when
+  `P-Asserted-Identity` names none. Cisco IOS sends only `Remote-Party-ID` by
+  default, and Asterisk does with `send_rpid=yes`. Before, such a call got the 25
+  points of `anonymous_from_no_pai`. With no signature that flagged it. The caller
+  ID check rejected it for a customer that the switch names. Now that check reads
+  the number there, so a call that it rejected can pass. As with
+  `P-Asserted-Identity`, Falcon takes the word of the switch for this header. A
+  `Remote-Party-ID` with `party=called` is not the caller, also when one header
+  holds both parties with a comma between them.
+- Upgrade note: if your switch removes `P-Asserted-Identity` from peers you do
+  not trust, make it remove `Remote-Party-ID` from them too.
+- Upgrade note: a word such as `anonymous` in `P-Asserted-Identity` does not count
+  as a caller any more. A hidden call with such a word gets the 25 points of
+  `anonymous_from_no_pai`, the same as without the header. With no signature it
+  scores 40 and not 15, and the default settings flag it. When `From` shows a
+  number, such a word is no mismatch any more, also in `Remote-Party-ID`.
+- The score of a customer from a copy of the SIP does not read the address in
+  `From: <sip:198.51.100.20>` as a phone number. Before, a customer that hides its
+  caller ID in this way could get up to 30 points for caller IDs that can not
+  exist.
+- Technical details of a call show a dash at "Signed caller ID matches" for every
+  hidden caller, also when the signature fails for another reason. A signature
+  that names no caller shows a cross there.
+- The alert for a repeated recording says `unknown` when the call has no caller ID.
 - Falcon reads the caller from `From`, `P-Asserted-Identity` and
   `Remote-Party-ID` the way SIP switches do, also with an unusual display name
   or parameter. A header with broken quotes or brackets that leaves a choice

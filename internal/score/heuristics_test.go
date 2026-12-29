@@ -158,30 +158,55 @@ func TestAnonymousWithoutPAI(t *testing.T) {
 // often in Remote-Party-ID too. That is no mismatch. A number in From is.
 func TestHiddenCallerIDIsNoMismatch(t *testing.T) {
 	const number, other = "+14155550100", "+14155550101"
-	for _, tc := range []struct{ from, pai, want string }{
-		{"anonymous", number, "missing_identity"},
-		{"restricted", number, "missing_identity"},
-		{"anonymous", "", "anonymous_from_no_pai,missing_identity"},
-		{other, number, "from_pai_mismatch,from_rpid_mismatch,privacy_id_spoof,missing_identity"},
+	for _, tc := range []struct{ from, pai, rpid, want string }{
+		{"anonymous", number, number, "missing_identity"},
+		{"restricted", number, number, "missing_identity"},
+		{"anonymous", number, "", "missing_identity"},
+		// Cisco IOS and Asterisk can send Remote-Party-ID alone.
+		{"anonymous", "", number, "missing_identity"},
+		{"", "", number, "missing_identity"},
+		{"anonymous", "anonymous", number, "missing_identity"},
+		{"anonymous", "", "", "anonymous_from_no_pai,missing_identity"},
+		{"anonymous", "anonymous", "", "anonymous_from_no_pai,missing_identity"},
+		{"anonymous", "", "unknown", "anonymous_from_no_pai,missing_identity"},
+		// A hidden word in the other headers contradicts no number either.
+		{number, "anonymous", "", "missing_identity"},
+		{number, "", "restricted", "missing_identity"},
+		{other, number, number, "from_pai_mismatch,from_rpid_mismatch,privacy_id_spoof,missing_identity"},
 	} {
 		res := testEngine().Score(sipmsg.Snapshot{
-			Method: "INVITE", FromRaw: tc.from, FromUser: tc.from, PAIUser: tc.pai, RPIDUser: number,
+			Method: "INVITE", FromRaw: "x", FromUser: tc.from, PAIUser: tc.pai, RPIDUser: tc.rpid,
 			Privacy: "id", CallID: "x", UserAgent: "X", MaxForwards: 70, HasSDP: true,
 		}, Enrichment{})
 		if got := res.Headers["X-Falcon-Reasons"]; got != tc.want {
-			t.Errorf("From %s, asserted %q: reasons %s, want %s", tc.from, tc.pai, got, tc.want)
+			t.Errorf("From %q, asserted %q, party %q: reasons %s, want %s", tc.from, tc.pai, tc.rpid, got, tc.want)
 		}
+	}
+}
+
+// A signature that names no number still does not match the one in From.
+func TestSignedWordIsAMismatch(t *testing.T) {
+	const number = "+1415" + "5550100"
+	res := testEngine().Score(sipmsg.Snapshot{FromUser: number, Identity: sipmsg.Identity{Raw: "x", ValidJWT: true, OrigTN: "anonymous"}}, Enrichment{})
+	if !hasCode(res, "shaken_orig_mismatch") {
+		t.Errorf("reasons %+v", res.Reasons)
 	}
 }
 
 func TestNotOwnedReasonNamesTheCheckedNumber(t *testing.T) {
 	const number, other = "+14155550100", "+14155550101"
 	en := Enrichment{Direction: "outbound", Customer: &CustomerCtx{ID: "acme", Known: true, HasDIDs: true}}
-	for from, want := range map[string]string{"anonymous": "hidden caller ID " + number, other: other} {
-		res := testEngine().Score(sipmsg.Snapshot{FromUser: from, PAIUser: number}, en)
+	for _, tc := range []struct{ from, pai, rpid, want string }{
+		{"anonymous", number, other, "hidden caller ID " + number},
+		{"anonymous", "", number, "hidden caller ID " + number},
+		{"anonymous", "anonymous", "", "anonymous"},
+		{"", "", "", "no caller ID"},
+		{other, number, number, other},
+	} {
+		res := testEngine().Score(sipmsg.Snapshot{FromUser: tc.from, PAIUser: tc.pai, RPIDUser: tc.rpid}, en)
 		got := res.Reasons[len(res.Reasons)-1].Detail
-		if got != "Customer acme presented "+want+", which is not in its number list" {
-			t.Errorf("From %s: %s", from, got)
+		if got != "Customer acme presented "+tc.want+", which is not in its number list" {
+			t.Errorf("From %q, asserted %q, party %q: %s", tc.from, tc.pai, tc.rpid, got)
 		}
 	}
 }
