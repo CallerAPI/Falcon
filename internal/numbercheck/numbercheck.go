@@ -69,8 +69,8 @@ func (c *Client) View(ctx context.Context, query string) (Panel, error) {
 	return decodePanel(raw)
 }
 
-// Import sends a file. CallerAPI finds the numbers in it. Each new number
-// costs 1 credit.
+// Import sends a file. CallerAPI finds the numbers in it. Each check costs
+// 1 credit. A repeat check of the same number costs 1 credit.
 func (c *Client) Import(ctx context.Context, file []byte) (Panel, error) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)

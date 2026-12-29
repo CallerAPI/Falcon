@@ -887,7 +887,7 @@
       };
     },
     mine(body) {
-      body.innerHTML = '<div class="card" id="ncImport"><div class="card-head"><h2>Your numbers</h2><span class="hint">1 credit per new number, 1 credit per number on each recheck</span></div>' +
+      body.innerHTML = '<div class="card" id="ncImport"><div class="card-head"><h2>Your numbers</h2><span class="hint">1 credit per number on each import and each recheck</span></div>' +
         '<p class="muted small" style="margin:0 0 12px">Import a file with your numbers. Falcon finds them in any text, spreadsheet, or PDF, and shows which ones carriers and apps flag.</p>' +
         '<form id="ncForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><input id="ncFile" type="file" required><button class="btn primary" type="submit">Import numbers</button></form></div>' +
         '<div class="card" id="ncSched" hidden></div>' +

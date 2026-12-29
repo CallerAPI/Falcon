@@ -139,6 +139,9 @@ Fixed
   large file is no longer written to the disk first. When a proxy in front of
   Falcon refuses the file, the page shows its status, not a JSON error, and it
   does not take a page of the proxy for imported numbers.
+- Number check: every import costs 1 credit per number, also for a number that
+  you imported before. The page said that only new numbers cost a credit. Now
+  it says the same as the README. The price did not change.
 - The hourly clean-up works in steps of 1,000 calls and stores new calls in
   between, until nothing expired is left. It does not read again what it has
   blanked. Before, it had one minute for all of it, and new calls waited to
