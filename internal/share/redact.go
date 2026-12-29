@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/callerapi/falcon/internal/score"
 	"github.com/callerapi/falcon/internal/shaken"
@@ -482,21 +483,37 @@ func keyedHash(key []byte, value string) string {
 	return hex.EncodeToString(m.Sum(nil))[:16]
 }
 
+// replaceFold replaces old, which is in lower case, also where bytes that are
+// not UTF-8 stand inside it. Such bytes stay in all other places: a header name
+// without them could be the name of another header.
 func replaceFold(s, old, repl string) string {
 	if old == "" {
 		return s
 	}
+	// kept is s without those bytes, unless old holds one. at is where each
+	// byte of kept stands in s.
+	broken := strings.ContainsRune(old, utf8.RuneError)
+	var kept []byte
+	var at []int
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		for j := i; j < i+n && (broken || r != utf8.RuneError); j++ {
+			kept, at = append(kept, s[j]), append(at, j)
+		}
+		i += n
+	}
 	var b strings.Builder
-	lower := asciiLower(s)
-	i := 0
+	lower := asciiLower(string(kept))
+	i, done := 0, 0
 	for {
 		j := strings.Index(lower[i:], old)
 		if j < 0 {
-			b.WriteString(s[i:])
+			b.WriteString(s[done:])
 			return b.String()
 		}
-		b.WriteString(s[i : i+j])
+		b.WriteString(s[done:at[i+j]])
 		b.WriteString(repl)
 		i += j + len(old)
+		done = at[i-1] + 1
 	}
 }

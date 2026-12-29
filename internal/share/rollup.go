@@ -2,6 +2,7 @@ package share
 
 import (
 	"regexp"
+	"strings"
 
 	"github.com/callerapi/falcon/internal/score"
 	"github.com/callerapi/falcon/internal/store"
@@ -50,14 +51,19 @@ type Rollup struct {
 	LastSeen  string `json:"last_seen,omitempty"`
 }
 
-var longDigits = regexp.MustCompile(`\d(?:\x{FFFD}*\d){6,}`)
+// phoneNumber matches seven digits in a row, seven digits behind a plus, and
+// groups of three, three and four digits, as in 415-555-0123. Versions and IP
+// addresses stay: no dot may stand before the groups, as in 192.168.100.200
+// with a port behind it, and no colon between them, as in an IPv6 address.
+var phoneNumber = regexp.MustCompile(`\d{7}|\B\+\d(?:\W*\d){6}|(?:^|[^\d.])(?:1\W{0,3})?\d{3}[^\w:]{1,3}\d{3}[^\w:]{1,3}\d{4}`)
 
-// SafeLabel drops a label that holds a run of seven or more digits, also with
-// bytes that are not UTF-8 between them. A signer name or a User-Agent has no
-// reason to carry a phone number. A longer label is cut to what CallerAPI
-// stores.
+// SafeLabel drops a label that holds a phone number. A signer name or a
+// User-Agent has no reason to carry one. A byte that is not UTF-8 can stand
+// between two digits or in place of the punctuation. A longer label is cut to
+// what CallerAPI stores.
 func SafeLabel(s string) string {
-	if longDigits.MatchString(s) {
+	whole := strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\uFFFD", "")
+	if phoneNumber.MatchString(s) || phoneNumber.MatchString(whole) {
 		return ""
 	}
 	return clip(s, maxText)

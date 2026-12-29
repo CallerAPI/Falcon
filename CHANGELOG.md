@@ -53,6 +53,10 @@ Security
 - Telemetry redacts the called number when bytes that are not UTF-8 stand
   between its digits. Before, such a number in a Call-ID, a User-Agent, a
   reason or another SIP header was sent as it was.
+- Telemetry redacts a called user that is a name, such as `alice`, also when
+  bytes that are not UTF-8 stand between its letters. The hourly counts leave
+  out a User-Agent or a signer name with a phone number such as `415-555-0123`
+  in it. Before, both were sent as they were.
 - Calls taken with `FALCON_SHARE=false` stay out of telemetry for good. Before,
   they went to CallerAPI when sharing was turned on again: the calls with a
   signal and the samples as redacted events, and the clean calls of the last 7

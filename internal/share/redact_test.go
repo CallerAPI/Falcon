@@ -495,3 +495,83 @@ func TestRedactHidesANumberWithABrokenByte(t *testing.T) {
 		t.Errorf("a label with six digits became %q", got)
 	}
 }
+
+// A byte that is not UTF-8 does not hide a called user that is a name.
+func TestRedactHidesANameWithABrokenByte(t *testing.T) {
+	const called = "alice"
+	for _, bad := range []string{"\xff", "\xa0", "\xc3", "\xe2\x82", "\uFFFD", "\xff\xff"} {
+		for _, n := range []int{0, 250, 2000} {
+			for at := 1; at < len(called); at++ {
+				tail := "-17" + strings.Repeat("b", n)
+				text, want := "Al"+called[2:]+" "+called[:at]+bad+called[at:]+tail, Redacted+" "+Redacted+tail
+				out := Redact(store.Event{To: "sip:Alice@c.example", From: text, CallID: text, UserAgent: text, Switch: text,
+					Reasons: []score.Reason{{Detail: text}}, RawSIP: "INVITE sip:c.example SIP/2.0\r\nX: " + text}, nil)
+				for _, f := range []struct{ name, got, want string }{
+					{"From", out.From, want},
+					{"Call-ID", out.CallID, clip(want, maxText)},
+					{"User-Agent", out.UserAgent, clip(want, maxText)},
+					{"switch", out.Switch, want},
+					{"reason", out.Reasons[0].Detail, clip(want, maxDetail)},
+					{"raw SIP", out.RawSIP, "INVITE sip:c.example SIP/2.0\r\nX: " + want + "\r\n\r\n"},
+				} {
+					if f.got != f.want {
+						t.Errorf("%s with %q at %d and %d letters: %.60q", f.name, bad, at, n, f.got)
+					}
+				}
+			}
+		}
+	}
+	// Broken bytes stay outside the name. A name can hold one of its own.
+	for _, c := range []struct{ to, in, want string }{
+		{"alice", "bob\xff-17", "bob\xff-17"},
+		{"alice", "\xffal\xffice\xff-17\xff", "\xffREDACTED\xff-17\xff"},
+		{"jos\xe9", "jos\xe9-17 joseph\xff", "REDACTED-17 joseph\xff"},
+	} {
+		if got := Redact(store.Event{To: c.to, CallID: c.in}, nil).CallID; got != c.want {
+			t.Errorf("to %q, Call-ID %q became %q, want %q", c.to, c.in, got, c.want)
+		}
+	}
+	// A header that is not a Diversion does not become one.
+	raw := "INVITE sip:c.example SIP/2.0\r\nDiversion\xff: al\xffice 4155550999"
+	want := "INVITE sip:c.example SIP/2.0\r\nDiversion\uFFFD: REDACTED 4155550999\r\n\r\n"
+	if got := Redact(store.Event{To: "alice", RawSIP: raw}, nil).RawSIP; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// The label of an hourly count is a User-Agent or the name of a signer. The
+// versions are real ones.
+func TestSafeLabel(t *testing.T) {
+	for _, keep := range []string{
+		"FPBX-16.0.40.7(18.9.0)", "Asterisk PBX 18.20.0", "Avaya CM/R013x.01.3.640.2", "Grandstream HT-502 V1.1B 1.0.1.35",
+		"AVM FRITZ!Box Fon WLAN 7170 Annex A 58.04.86 (Sep 14 2010)", "Audiocodes-Sip-Gateway-Mediant 800B/v.7.20A.256.396",
+		"PolycomVVX-VVX_350-UA/5.8.0.13337", "Aastra 480i/1.3.0.1080 Brcm Callctrl/1.5.1 MxSF/v3.2.6.26", "pbx 1.2.3+2023.01.15",
+		"SBC 203.0.113.9", "SBC 203.0.113.109:5060", "SBC 192.168.100.200 (2014)", "SBC [2001:db8:123:456:1000::1]:5060",
+		"SBC 7.1234.100.2014",
+		"Graystone Gateway LLC", "SBC +999 012", "",
+	} {
+		if got := SafeLabel(keep); got != keep {
+			t.Errorf("label %q became %q", keep, got)
+		}
+	}
+	numbers := []string{
+		"4155550123", "415-555-0123", "415.555.0123", "415 555 0123", "(415) 555-0123", "415 - 555 - 0123", "415/555/0123",
+		"415\u00a0555\u00a00123", "415\u2013555\u20130123", "415\u200b555\u200b0123", "1-415-555-0123", "1.415.555.0123", "1 (415) 555-0123",
+		"1415-555-0123", "+1 415 555 0123", "+1.415.555.0123", "+44 20 7946 0123", "+44 (0)20 7946 0123", "+33 1 99 00 12 34",
+		"+44 20 79\uFFFD46 0123", "+999 0123",
+	}
+	const written = "415-555-0123"
+	for _, bad := range []string{"\xff", "\xa0", "\xc3", "\uFFFD"} {
+		numbers = append(numbers, strings.Replace(written, "-", bad, 1), strings.ReplaceAll(written, "-", bad))
+		for at := 1; at < len(written); at++ {
+			numbers = append(numbers, written[:at]+bad+written[at:])
+		}
+	}
+	for _, number := range numbers {
+		for _, label := range []string{number, "PBX " + number, "PBX (" + number + ") 2.0", "PBX:" + number} {
+			if got := SafeLabel(label); got != "" {
+				t.Errorf("label %q became %q", label, got)
+			}
+		}
+	}
+}

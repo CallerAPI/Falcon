@@ -22,6 +22,8 @@ var subscriberHeaders = []string{"to", "t", "p-called-party-id", "diversion", "h
 // bytes that are not UTF-8, which a regexp reads as U+FFFD.
 var digitRun = regexp.MustCompile(`\d(?:[-. ()\x{FFFD}]*\d){6,}`)
 
+var brokenByte = regexp.MustCompile(`\x{FFFD}`)
+
 // shownNumber returns a number that a rewritten line still shows. An IP address
 // is not one.
 func shownNumber(line string) string {
@@ -60,6 +62,10 @@ func FuzzRedact(f *testing.F) {
 	f.Add("4155\xff550123"+strings.Repeat("a", 2000), "4155550123", "")
 	// The same in short texts, in every field: 0xFF, 0xA0 and half a letter.
 	f.Add("4155\xa0550123\r\nX: 4155\xc3550123", "4155\xff550123", "14155\xff550123")
+	// A called name, whole and with a broken byte inside.
+	f.Add("Alice al\xffice-17\r\nX: \xffali\xc3ce\xff", "sip:alice@x", "al\xa0ice")
+	// The same in a header that is a Diversion only without its broken byte.
+	f.Add("0\r\nDiversion\xff: al\xffice 4155550999", "alice", "")
 	// Request lines that are not valid SIP, and a number in a host.
 	f.Add("INVITE sip:4155550999@x 4155550777 SIP/2.0", "", "")
 	f.Add("INVITE sip:4155550999@x", "", "")
@@ -106,6 +112,14 @@ func FuzzRedact(f *testing.F) {
 			for _, run := range digitRun.FindAllString(strings.Join(fields, "\n"), -1) {
 				if strings.Contains(digits(run), called[len(called)-7:]) {
 					t.Fatalf("called digits %q leaked:\n%q", called, fields)
+				}
+			}
+		}
+		// A called user that is a name goes too, also with broken bytes in it.
+		if s := newScrubber(digits(to), userPart(to)); s.user != "" && !brokenByte.MatchString(s.user) {
+			for _, part := range strings.Split(s.text(raw), Redacted) {
+				if strings.Contains(asciiLower(brokenByte.ReplaceAllString(part, "")), s.user) {
+					t.Fatalf("called name %q leaked: %q", s.user, part)
 				}
 			}
 		}
