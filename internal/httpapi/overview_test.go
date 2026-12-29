@@ -371,6 +371,90 @@ func TestNumberCheckImportMayArriveSlowly(t *testing.T) {
 	}
 }
 
+// The page shows the reason to the person who chose the file.
+func TestNumberCheckImportSaysWhyAFileIsRefused(t *testing.T) {
+	defer func(d time.Duration) { uploadTime = d }(uploadTime)
+	srv, _ := newTestServer(t)
+	srv.NumberCheck = numbercheck.New("http://127.0.0.1:1", "key-1") // a file that goes on ends in a 502
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "none"))           // Falcon may have no place for a temporary file
+
+	const form, start, end = "multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"n\"\r\n\r\n", "\r\n--b--\r\n"
+	big := strings.Repeat("1", maxUpload)
+	for _, tc := range []struct {
+		name, kind, body string
+		hang             bool
+		code             int
+		reason           string
+	}{
+		{"slow", "text/plain", "1", true, http.StatusBadRequest, "longer than two minutes"},
+		{"slow form", form, start + "1", true, http.StatusBadRequest, "longer than two minutes"},
+		{"too large", "text/plain", big + "1", false, http.StatusRequestEntityTooLarge, "larger than 32 MB"},
+		{"too large form", form, start + big + "1" + end, false, http.StatusRequestEntityTooLarge, "larger than 32 MB"},
+		{"the largest form", form, start + big + end, false, http.StatusBadGateway, "refused"},
+		{"empty", "text/plain", "", false, http.StatusBadRequest, "choose a file"},
+		{"form without a file", form, "--b--\r\n", false, http.StatusBadRequest, "choose a file"},
+	} {
+		uploadTime = time.Minute
+		if tc.hang {
+			uploadTime = 300 * time.Millisecond
+		}
+		falcon := httptest.NewServer(srv.Handler())
+		body, file := io.Pipe()
+		go func() {
+			_, _ = io.WriteString(file, tc.body)
+			if !tc.hang {
+				_ = file.Close()
+			}
+		}()
+		req, _ := http.NewRequest(http.MethodPost, falcon.URL+"/v1/numbercheck/import", body)
+		req.Header.Set("X-Falcon-Token", "secret")
+		req.Header.Set("Content-Type", tc.kind)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		msg, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		_ = file.Close()
+		falcon.Close()
+		if resp.StatusCode != tc.code || !strings.Contains(string(msg), tc.reason) {
+			t.Errorf("%s: %d %s, want %d and %q", tc.name, resp.StatusCode, msg, tc.code, tc.reason)
+		}
+	}
+}
+
+type outOfTime struct{}
+
+func (outOfTime) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
+
+// A file over 32 MB that also runs out of time is too large. That is the reason
+// the person can do something about.
+func TestNumberCheckImportTooLargeComesBeforeTooSlow(t *testing.T) {
+	const start = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"n\"\r\n\r\n"
+	for kind, head := range map[string]string{"text/plain": "", "multipart/form-data; boundary=b": start} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/numbercheck/import", io.MultiReader(strings.NewReader(head+strings.Repeat("1", maxUpload+1)), outOfTime{}))
+		r.Header.Set("Content-Type", kind)
+		if code, reason := uploadFault(readUpload(r)); code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s: %d %s, want 413", kind, code, reason)
+		}
+	}
+}
+
+// An error page of a proxy is not JSON. The page reads each answer as text
+// first, and a page that comes with a 200 is not a list of numbers.
+func TestPageDoesNotExpectJSONInAnError(t *testing.T) {
+	js, err := fs.ReadFile(WebFS(), "web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(js), ".json()") {
+		t.Error("app.js reads an answer with .json(), use answer()")
+	}
+	if !strings.Contains(string(js), `if (!data || typeof data !== "object") throw`) {
+		t.Error("the upload takes an answer that is not from Falcon for imported numbers")
+	}
+}
+
 func TestDisplayTextSaysAbuseNotFraud(t *testing.T) {
 	srv, _ := newTestServer(t)
 	var out struct {

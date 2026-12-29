@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -196,10 +197,10 @@ func (s *Server) handleNumberCheck(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The server reads any other request for 30 seconds at most.
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadTime))
 		body, err := readUpload(r)
-		if err != nil || len(body) == 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "choose a file"})
+		if code, reason := uploadFault(body, err); reason != "" {
+			writeJSON(w, code, map[string]string{"error": reason})
 			return
 		}
 		panel, err := s.NumberCheck.Import(r.Context(), body)
@@ -251,18 +252,49 @@ func numberCheckReply(w http.ResponseWriter, panel numbercheck.Panel, err error)
 	writeJSON(w, http.StatusOK, panel)
 }
 
+const maxUpload = 32 << 20
+
+// uploadTime is how long a file may take to arrive.
+var uploadTime = 2 * time.Minute
+
+// uploadFault says why a file is refused. The reason is empty for a good one.
+func uploadFault(body []byte, err error) (int, string) {
+	switch {
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		// Not a 408: a browser may send the whole file again after one.
+		return http.StatusBadRequest, "the file took longer than two minutes to arrive"
+	case len(body) > maxUpload:
+		return http.StatusRequestEntityTooLarge, "the file is larger than 32 MB"
+	case err != nil || len(body) == 0:
+		return http.StatusBadRequest, "choose a file"
+	}
+	return 0, ""
+}
+
 func readUpload(r *http.Request) ([]byte, error) {
-	const max = 32 << 20
-	if strings.Contains(r.Header.Get("Content-Type"), "multipart/form-data") {
-		if err := r.ParseMultipartForm(max); err != nil {
-			return nil, err
-		}
-		file, _, err := r.FormFile("file")
+	if !strings.Contains(r.Header.Get("Content-Type"), "multipart/form-data") {
+		return io.ReadAll(io.LimitReader(r.Body, maxUpload+1))
+	}
+	// The form is read as a stream. ParseMultipartForm writes a file over 32 MB
+	// to the disk first, and a slow file or a full disk then hid that it is too large.
+	form, err := r.MultipartReader()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		part, err := form.NextPart()
 		if err != nil {
 			return nil, err
 		}
-		defer file.Close()
-		return io.ReadAll(io.LimitReader(file, max+1))
+		if part.FormName() != "file" || part.FileName() == "" {
+			continue
+		}
+		body, err := io.ReadAll(io.LimitReader(part, maxUpload+1))
+		if len(body) > maxUpload {
+			// Read the rest away. An answer that comes before the whole file is
+			// sent can get lost in the browser.
+			_, _ = io.Copy(io.Discard, r.Body)
+		}
+		return body, err
 	}
-	return io.ReadAll(io.LimitReader(r.Body, max+1))
 }

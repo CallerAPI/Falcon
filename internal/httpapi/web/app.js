@@ -21,16 +21,19 @@
     if (token) h["X-Falcon-Token"] = token;
     return h;
   }
-  async function api(path, opts) {
-    opts = opts || {};
-    const init = { method: opts.method || "GET", headers: headers(opts.body !== undefined ? { "Content-Type": "application/json" } : {}) };
-    if (opts.body !== undefined) init.body = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
-    const res = await fetch(path, init);
+  // An error page of a proxy is not JSON, so read the text first.
+  async function answer(res) {
     const raw = await res.text();
     let data = null;
     if (raw) { try { data = JSON.parse(raw); } catch (e) { data = raw; } }
     if (!res.ok) throw new Error((data && data.error) || res.status + " " + res.statusText);
     return data;
+  }
+  async function api(path, opts) {
+    opts = opts || {};
+    const init = { method: opts.method || "GET", headers: headers(opts.body !== undefined ? { "Content-Type": "application/json" } : {}) };
+    if (opts.body !== undefined) init.body = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
+    return answer(await fetch(path, init));
   }
   const get = (p) => api(p);
   const post = (p, b) => api(p, { method: "POST", body: b || {} });
@@ -899,9 +902,9 @@
         const btn = $("#ncForm button");
         btn.disabled = true;
         try {
-          const res = await fetch("/v1/numbercheck/import", { method: "POST", headers: headers(), body: fd });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || res.statusText);
+          const data = await answer(await fetch("/v1/numbercheck/import", { method: "POST", headers: headers(), body: fd }));
+          // A proxy can answer 200 with a page of its own. That is not a list of numbers.
+          if (!data || typeof data !== "object") throw new Error("the answer did not come from Falcon");
           toast("Numbers imported", "ok");
           this.paintNumbers(data);
         } catch (err) { toast(err.message, "bad"); }

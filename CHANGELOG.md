@@ -133,6 +133,12 @@ Fixed
 - Number check: a file has two minutes to reach Falcon, and two minutes to go
   on to CallerAPI. Before, each step was cut after 30 seconds, so a big file
   on a slow line did not arrive.
+- Number check: the page names the reason when a file is refused: it took longer
+  than two minutes, or it is larger than 32 MB. Before, a slow file got "choose a
+  file", and a large one went to CallerAPI, which refused it for 1 credit. A
+  large file is no longer written to the disk first. When a proxy in front of
+  Falcon refuses the file, the page shows its status, not a JSON error, and it
+  does not take a page of the proxy for imported numbers.
 - The hourly clean-up works in steps of 1,000 calls and stores new calls in
   between, until nothing expired is left. It does not read again what it has
   blanked. Before, it had one minute for all of it, and new calls waited to
