@@ -387,30 +387,34 @@ func (s fullStore) Unexported(_ context.Context, limit int) ([]store.Event, erro
 }
 func (fullStore) MarkExported(context.Context, []int64) error { return nil }
 
+// countPosts takes 3*batchSize posts. The error after them ends a tick that has
+// no limit.
 type countPosts int
 
 func (n *countPosts) RoundTrip(r *http.Request) (*http.Response, error) {
 	*n++
-	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+	status := http.StatusOK
+	if *n > 3*batchSize {
+		status = http.StatusInternalServerError
+	}
+	return &http.Response{StatusCode: status, Body: http.NoBody, Request: r}, nil
 }
 
 func TestPostsOfOneTickAreBounded(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	var posts countPosts
 	q, db, _ := splitQueue(t, &collector{})
 	// Each event needs its own post.
 	q.Store = fullStore{db, strings.Repeat("x", maxPostBytes/2)}
 	q.CallerAPI.HTTP = &http.Client{Transport: &posts}
 	q.CallerAPIReady = func(context.Context) bool { return posts < 3*batchSize }
-	q.drain(ctx)
+	q.drain(context.Background())
 	if posts != batchSize {
 		t.Errorf("%d posts in one tick, want the %d of one batch", posts, batchSize)
 	}
 	posts = 0
 	q.Store, q.CallerAPI = fullStore{db, "x"}, nil
 	q.S3 = &S3{Endpoint: "http://s3.example", Bucket: "b", AccessKey: "a", SecretKey: "s", HTTP: &http.Client{Transport: &posts}}
-	q.drain(ctx)
+	q.drain(context.Background())
 	if posts != maxPostsPerTick {
 		t.Errorf("%d S3 files in one tick, want %d", posts, maxPostsPerTick)
 	}
