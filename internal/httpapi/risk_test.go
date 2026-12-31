@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/callerapi/falcon/internal/alerts"
 	"github.com/callerapi/falcon/internal/feed"
 	"github.com/callerapi/falcon/internal/risk"
 )
@@ -30,6 +32,15 @@ func spoofingCalls(customer string, n int) []map[string]any {
 			c["seconds"] = 24
 		}
 		out = append(out, c)
+	}
+	return out
+}
+
+// rentedCalls is the same recording from 40 rented numbers with 50 calls each.
+func rentedCalls(customer string) []map[string]any {
+	out := spoofingCalls(customer, 2000)
+	for i, c := range out {
+		c["from"] = fmt.Sprintf("+1646%07d", 2_220_000+i/50)
 	}
 	return out
 }
@@ -155,6 +166,8 @@ func TestPostedCallsRefusesWhatItCanNotRead(t *testing.T) {
 		{"customer": "x", "from": "1", "to": "2", "ended_at": "1969-12-31T23:00:00Z"},
 		// Nanoseconds in place of seconds.
 		{"customer": "x", "from": "1", "to": "2", "seconds": 60_000_000_000},
+		// Milliseconds. CallerAPI refuses a count with more than a day per call.
+		{"customer": "x", "from": "1", "to": "2", "seconds": 86_401},
 		// Yesterday's calls are outside the hour the score looks at.
 		{"customer": "x", "from": "1", "to": "2", "ended_at": time.Now().Add(-risk.Window - time.Minute)},
 		{"customer": "x", "from": "1", "to": "2", "ended_at": time.Now().Add(-risk.Window + 11*time.Minute)},
@@ -162,7 +175,7 @@ func TestPostedCallsRefusesWhatItCanNotRead(t *testing.T) {
 	})
 	var got map[string]int
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
-	if got["taken"] != 2 || got["skipped"] != 5 {
+	if got["taken"] != 2 || got["skipped"] != 6 {
 		t.Errorf("%v", got)
 	}
 	// Taken means counted.
@@ -197,10 +210,9 @@ func TestFlaggedNumbersForTelemetry(t *testing.T) {
 		t.Fatalf("an install that does not share has %d rows", len(got))
 	}
 	srv.Risk.Numbers = &risk.Numbers{}
-	calls := spoofingCalls("acme", 2000)
+	calls := rentedCalls("acme")
 	called := map[string]bool{}
-	for i, c := range calls {
-		c["from"] = fmt.Sprintf("+1646%07d", 2_220_000+i%400) // rented, not beside the called number
+	for _, c := range calls {
 		called[c["to"].(string)] = true
 	}
 	post := func() {
@@ -212,12 +224,79 @@ func TestFlaggedNumbersForTelemetry(t *testing.T) {
 	srv.Risk.Mark(srv.Risk.Results(time.Now()))
 	post()
 	rows := append(srv.FlaggedNumbers(time.Now()), srv.FlaggedNumbers(time.Now().Add(-time.Hour))...)
-	if len(rows) != 400 {
+	if len(rows) != 40 {
 		t.Fatalf("%d rows", len(rows))
 	}
 	for _, r := range rows {
-		if called[r.Key] || r.Dim != "caller" || r.Label != "" || r.Calls != 5 || r.Flagged != 5 || r.Answered > r.Completed {
+		if called[r.Key] || r.Dim != "caller" || r.Label != "" || r.Calls != 50 || r.Flagged != 50 || r.Answered > r.Completed {
 			t.Fatalf("%+v", r)
+		}
+	}
+}
+
+// The minute of the score must not wait for a webhook that does not answer.
+func TestADeadWebhookDoesNotHoldUpTheScore(t *testing.T) {
+	srv, _ := newTestServer(t)
+	srv.Risk.Numbers = &risk.Numbers{}
+	release := make(chan struct{})
+	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer hook.Close()
+	defer close(release)
+	th := alerts.Defaults()
+	th.WebhookURL = hook.URL
+	b, _ := json.Marshal(th)
+	_ = srv.Store.KVSet(context.Background(), kvAlertSettings, string(b))
+	srv.Alerts = &alerts.Watcher{Sources: alerts.Sources{Store: srv.Store, Thresholds: srv.AlertThresholds}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.WatchRisk(ctx, 5*time.Millisecond)
+	calls := rentedCalls("acme")
+	for end := time.Now().Add(5 * time.Second); len(srv.FlaggedNumbers(time.Now()))+len(srv.FlaggedNumbers(time.Now().Add(-time.Hour))) == 0; {
+		if time.Now().After(end) {
+			t.Fatal("no number was counted while the webhook hangs")
+		}
+		do(t, srv, http.MethodPost, "/v1/calls", calls)
+	}
+}
+
+// A call to a number of a saved customer came from a carrier, unless a customer
+// made it. The list or the switch can leave the country code out.
+func TestACallToACustomersNumberIsInbound(t *testing.T) {
+	srv, _ := newTestServer(t)
+	stranger, acme, blue := "+1646"+"2220100", "+1415"+"2220100", "+1312"+"2220177"
+	if srv.Inbound(stranger, acme) {
+		t.Error("no customer is saved")
+	}
+	for id, dids := range map[string][]string{"acme": {acme, "415" + "2220101"}, "blue": {blue[:9] + "*"}, "uk": {"020" + "79460123"},
+		"abroad": {"+47" + "91234567", "+4144" + "222*"}, "local": {"415333*"}} {
+		if w := do(t, srv, http.MethodPut, "/v1/customers", map[string]any{"id": id, "dids": dids}); w.Code != http.StatusOK {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	}
+	for _, x := range []struct {
+		from, to string
+		want     bool
+	}{
+		{stranger, acme, true},
+		{stranger, acme[2:], true},
+		{stranger, "415" + "2220101", true},
+		{stranger, "+1415" + "2220101", true},
+		{"+1415" + "2220101", blue, false},
+		{stranger, "020" + "79460123", true},
+		{stranger, "+47" + "91234567", true},
+		{stranger, "+1479" + "1234567", false}, // Arkansas, not the number in Norway
+		{"+1479" + "1234567", blue, true},
+		{stranger, "+1414" + "4222100", false}, // Milwaukee, not Zurich
+		{stranger, "+1415" + "3330100", true},
+		{stranger, blue, true},
+		{"anonymous", blue, true},
+		{acme, blue, false}, // from one customer to another
+		{acme, stranger, false},
+		{stranger, "+1646" + "2220101", false},
+		{stranger, "", false},
+	} {
+		if got := srv.Inbound(x.from, x.to); got != x.want {
+			t.Errorf("from %q to %q: inbound %v", x.from, x.to, got)
 		}
 	}
 }

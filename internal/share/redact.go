@@ -104,9 +104,14 @@ var calledPartyHeaders = map[string]bool{
 }
 
 // droppedHeaders carry the called party in a form that cannot be edited in
-// place. The PASSporT holds it in the dest claim.
+// place, or the name of the operator's customer. The PASSporT holds the called
+// party in the dest claim. The other two hold the account of a phone and a hash
+// of its password.
 var droppedHeaders = map[string]bool{
-	"identity": true,
+	"identity":            true,
+	"x-falcon-customer":   true,
+	"authorization":       true,
+	"proxy-authorization": true,
 }
 
 var compact = map[string]string{
@@ -209,6 +214,10 @@ func Redact(ev store.Event, key []byte) Event {
 	out.Switch = scrub.text(ev.Switch)
 	out.Reasons = make([]score.Reason, 0, len(ev.Reasons))
 	for _, r := range ev.Reasons {
+		// This reason names the customer. CustomerHMAC stands in for it.
+		if i := strings.LastIndex(r.Detail, " presented "); i > 0 && r.Code == "caller_id_not_owned" {
+			r.Detail = "A customer" + r.Detail[i:]
+		}
 		r.Detail = clip(scrub.text(r.Detail), maxDetail)
 		out.Reasons = append(out.Reasons, r)
 	}

@@ -27,6 +27,18 @@ func feed(t *testing.T, perMinute int, next func(i int) Call) *Engine {
 	return e
 }
 
+// counted is every number with a count in that hour, also the ones that Hour
+// keeps here because their own calls are good.
+func counted(n *Numbers, at time.Time) (out []NumberCount) {
+	for number, t := range n.hour[at.Unix()/3600] {
+		out = append(out, NumberCount{
+			Number: fmt.Sprintf("+%d", number), Calls: t.calls, Answered: t.answered, TalkSeconds: t.talk, Called: t.called(),
+			First: time.Unix(t.first, 0), Last: time.Unix(t.last, 0),
+		})
+	}
+	return out
+}
+
 func TestNumbersOfABadCustomerAreCounted(t *testing.T) {
 	r := rand.New(rand.NewPCG(2, 2))
 	ps := profiles(r)
@@ -43,7 +55,7 @@ func TestNumbersOfABadCustomerAreCounted(t *testing.T) {
 		fromBad[c.From] = true
 		return c
 	})
-	got := e.Numbers.Hour(numbersHour)
+	got := counted(e.Numbers, numbersHour)
 	calls := 0
 	for _, n := range got {
 		if !fromBad[n.Number] {
@@ -58,7 +70,7 @@ func TestNumbersOfABadCustomerAreCounted(t *testing.T) {
 	if calls < 2500 {
 		t.Errorf("%d calls of the bad customer counted", calls)
 	}
-	if again := e.Numbers.Hour(numbersHour.Add(time.Hour)); len(again) != 0 {
+	if again := counted(e.Numbers, numbersHour.Add(time.Hour)); len(again) != 0 {
 		t.Errorf("%d numbers in the next hour", len(again))
 	}
 }
@@ -70,30 +82,47 @@ func TestOnlyAFullNumberOfTheCustomerIsCounted(t *testing.T) {
 	uk, us := "+4420"+"79460123", "+1415"+"5550123"
 	for _, c := range []struct{ from, to, want string }{
 		{"+1646" + "2220100", us, "+1646" + "2220100"},
-		{"646" + "2220100", us, "+1646" + "2220100"},
-		{"1646" + "2220100", us, "+1646" + "2220100"},
+		{"+1 (646) " + "222-0100", us, "+1646" + "2220100"},
+		{"+ 1646" + "2220100", us, "+1646" + "2220100"},
 		{uk, us, uk},
 		{"00" + uk[1:], us, uk},
+		{"0049" + "301234", us, "+49" + "301234"}, // eight digits, ten with the 00
+		{"(00) 49 " + "301234", us, "+49" + "301234"},
+		{"646" + "2220100", us, ""},        // New York, or Mexico
+		{"1646" + "2220100", us, ""},       // New York, or a mobile in China
 		{"020" + "79460123", us, ""},       // the UK, or Egypt
 		{"0151" + "23456789", us, ""},      // a German mobile, or Texas
 		{"612" + "345678", us, ""},         // Spain, or Australia
-		{uk[1:], us, ""},                   // no plus and not North American
+		{uk[1:], us, ""},                   // no plus
 		{"+0" + uk[1:], us, ""},            // no country starts with 0
+		{"0044" + "1234", us, ""},          // shorter than a number can be
 		{"+1646" + "222010", us, ""},       // a digit short
+		{"+ 1646" + "22201001", us, ""},    // a digit too many
 		{"+1046" + "2220100", us, ""},      // no such area code
 		{"+44" + "20794601239999", us, ""}, // longer than a number can be
 		{"anonymous", us, ""},
+		{"", us, ""},
 		{uk, uk, ""},                         // the called number
 		{uk[:11] + "99", uk, ""},             // beside it
 		{us, "999" + us[1:], ""},             // the called number behind a tech prefix
 		{us[:8] + "9999", "7#" + us[2:], ""}, // beside it, behind another
 		{uk, "0" + uk[3:], ""},               // the called number as a national one
+		{us, us[5:], ""},                     // the called number without its area code
+		{us[:8] + "9999", us[5:], ""},        // beside it
+		{us, us[8:], ""},                     // the called number as an extension
+		{us, "alice", ""},                    // nobody can tell
+		{uk, us[5:], uk},
+		{uk, "611", uk},
 	} {
 		var n Numbers
-		n.add(Call{From: c.from, To: c.to, At: numbersHour}, digits(c.to))
+		n.add(Call{From: c.from, To: c.to, At: numbersHour})
 		got := ""
-		if x := n.Hour(numbersHour); len(x) > 0 {
+		if x := counted(&n, numbersHour); len(x) > 0 {
 			got = x[0].Number
+		}
+		// The spam list and the deny rules must look for the number that goes out.
+		if got != "" && E164(c.from) != got {
+			t.Errorf("%q goes out as %q, and the lists read %q", c.from, got, E164(c.from))
 		}
 		if got != c.want {
 			t.Errorf("from %q to %q: got %q, want %q", c.from, c.to, got, c.want)
@@ -123,7 +152,7 @@ func TestNumbersOfAGoodOrigidAreNotCounted(t *testing.T) {
 		}
 	}
 	bad, good := 0, 0
-	for _, n := range e.Numbers.Hour(numbersHour) {
+	for _, n := range counted(e.Numbers, numbersHour) {
 		if fromBad[n.Number] {
 			bad += n.Calls
 		} else {
@@ -134,13 +163,13 @@ func TestNumbersOfAGoodOrigidAreNotCounted(t *testing.T) {
 	if bad < 8000 || good > MinCalls {
 		t.Errorf("%d calls of the bad origid and %d of the good one", bad, good)
 	}
-	// A new origid for every call hides nothing.
-	e = feed(t, 100, func(i int) Call {
+	// A new origid for every call hides nothing. 1,200 calls from 3,000 numbers.
+	e = feed(t, 20, func(i int) Call {
 		c := ps[1].next(r, i)
 		c.Customer, c.Origin = "carrier", fmt.Sprint(i)
 		return c
 	})
-	if n := len(e.Numbers.Hour(numbersHour)); n < 1000 {
+	if n := len(counted(e.Numbers, numbersHour)); n < 600 {
 		t.Errorf("%d numbers behind origids of one call", n)
 	}
 }
@@ -157,7 +186,7 @@ func TestListedNumbersDoNotBlameTheOthers(t *testing.T) {
 			c.Customer, c.Listed = "x", listed(c.From)
 			return c
 		})
-		got := e.Numbers.Hour(numbersHour)
+		got := counted(e.Numbers, numbersHour)
 		for _, n := range got {
 			if listed(n.Number) {
 				t.Errorf("%s is listed already", n.Number)
@@ -194,7 +223,7 @@ func TestNumbersOfAGoodCustomerAreNotCounted(t *testing.T) {
 					continue
 				}
 				e := feed(t, perMinute, func(i int) Call { c := p.next(r, i); c.Customer = "x"; return c })
-				if len(e.Numbers.Hour(numbersHour)) > 0 {
+				if len(counted(e.Numbers, numbersHour)) > 0 {
 					sent[p.name]++
 				}
 			}
@@ -224,7 +253,7 @@ func TestStrangersAndListedNumbersAreNotCounted(t *testing.T) {
 		if l := e.Results(numbersHour.Add(time.Hour))[0].Level; l != LevelAct && l != LevelReview {
 			t.Errorf("%s: the customer is at %s, so this shows nothing", name, l)
 		}
-		if got := e.Numbers.Hour(numbersHour); len(got) != 0 {
+		if got := counted(e.Numbers, numbersHour); len(got) != 0 {
 			t.Errorf("%s: %d numbers counted, first %+v", name, len(got), got[0])
 		}
 	}
@@ -246,7 +275,7 @@ func TestOnlyTheBadPartIsCounted(t *testing.T) {
 		c.Customer = "x"
 		return c
 	})
-	got := e.Numbers.Hour(numbersHour)
+	got := counted(e.Numbers, numbersHour)
 	if len(got) < len(walkers) {
 		t.Fatalf("%d numbers, want the %d that walk", len(got), len(walkers))
 	}
@@ -262,55 +291,194 @@ func TestOnlyTheBadPartIsCounted(t *testing.T) {
 }
 
 func TestAReviewMustLastBeforeItCounts(t *testing.T) {
-	e := New()
+	e, minute := New(), 0
 	e.Numbers = &Numbers{}
-	c := Call{Customer: "x", From: "+1646" + "2220100", To: "+1415" + "2220123", At: numbersHour}
+	call := func() {
+		e.Add(Call{Customer: "x", From: "+1646" + "2220100", To: "+1415" + "2220123", At: numbersHour.Add(time.Duration(minute) * time.Minute)})
+		minute++
+	}
 	review := []Result{{Customer: "x", Score: Score{Level: LevelReview}, rest: LevelReview}}
 	watch := []Result{{Customer: "x", Score: Score{Level: LevelWatch}, rest: LevelAct}}
-	e.Add(c)
+	call()
 	e.Mark(watch) // the operator sees no alert, so nothing goes out
-	e.Add(c)
-	for range steadyMarks - 1 {
-		e.Mark(review)
+	for range 2 {
+		for range steadyMinutes - 1 {
+			call()
+			e.Mark(review)
+		}
+		for range 2 * steadyMinutes {
+			// A call of a listed number says nothing new about the others.
+			e.Add(Call{Customer: "x", From: "+1646" + "2220177", To: "+1312" + "2220123", Listed: true, At: numbersHour.Add(time.Duration(minute) * time.Minute)})
+			minute++
+			e.Mark(review)
+		}
+		call()
+		e.Mark(nil) // it went away
 	}
-	e.Add(c)
-	e.Mark(nil) // it went away
-	e.Mark(review)
-	e.Add(c)
-	if got := e.Numbers.Hour(numbersHour); len(got) != 0 {
+	if got := counted(e.Numbers, numbersHour); len(got) != 0 {
 		t.Fatalf("counted too early: %+v", got)
 	}
-	for range steadyMarks {
-		e.Mark(review)
+	// A switch that posts five minutes of calls at once, the newest first.
+	first := minute
+	for i := range steadyMinutes {
+		minute = first + steadyMinutes - 1 - i
+		call()
 	}
-	e.Add(c)
-	if got := e.Numbers.Hour(numbersHour); len(got) != 1 || got[0].Calls != 1 {
+	minute = first + steadyMinutes
+	e.Mark(review)
+	call()
+	if got := counted(e.Numbers, numbersHour); len(got) != 1 || got[0].Calls != 1 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// A trunk of a carrier that is mostly robocalls, or a customer that sells to
+// others, brings calls of good numbers too. Only the numbers whose own calls
+// are bad go out.
+func TestAGoodNumberOfABadCustomerStaysHere(t *testing.T) {
+	r := rand.New(rand.NewPCG(6, 1))
+	robots, lines, dids := pool(r, 5), pool(r, 40), pool(r, 2000)
+	bad := map[string]bool{}
+	for _, n := range robots {
+		bad[e164(n)] = true
+	}
+	e := feed(t, 600, func(i int) Call {
+		c := Call{Customer: "trunk", From: e164(pickNANP(r)), To: e164(dids[r.IntN(len(dids))])}
+		switch {
+		case i%10 == 0:
+			c.From = e164(lines[r.IntN(len(lines))]) // busy lines, 90 calls each
+			fallthrough
+		case i%10 == 1: // people who call once
+			outcome(r, &c, .7, .01, 0, func() int { return talk(r, 90, 1.1) })
+		default: // robocalls, a few of them from the same five numbers
+			if i%10 == 2 {
+				c.From = e164(robots[r.IntN(len(robots))])
+			}
+			outcome(r, &c, .3, .1, .02, func() int { return recording(r, 28, .55) })
+		}
+		return c
+	})
+	if l := e.Results(numbersHour.Add(time.Hour))[0].Level; l != LevelReview && l != LevelAct {
+		t.Fatalf("the trunk is at %s, so this shows nothing", l)
+	}
+	if n := len(counted(e.Numbers, numbersHour)); n < 1000 {
+		t.Fatalf("%d numbers counted, so this shows nothing", n)
+	}
+	got := e.Numbers.Hour(numbersHour)
+	for _, n := range got {
+		if !bad[n.Number] {
+			t.Errorf("%+v", n)
+		}
+	}
+	if len(got) != len(robots) {
+		t.Errorf("%d numbers go out, want the %d that robocall", len(got), len(robots))
+	}
+}
+
+// One bad hour does not send a number with good calls before it. A number that
+// went out goes out in its later hours too, or CallerAPI would only ever see the
+// bad ones.
+func TestTheHoursOfANumberSpeakForIt(t *testing.T) {
+	for _, x := range []struct {
+		name  string
+		hours []int // calls answered of 100
+		want  []bool
+	}{
+		{"bad", []int{12, 12}, []bool{true, true}},
+		{"half answered", []int{50}, []bool{true}},
+		{"more than half answered", []int{51}, []bool{false}},
+		{"good with one bad hour", []int{60, 60, 60, 60, 12, 60}, []bool{false, false, false, false, false, false}},
+		{"bad in all hours together", []int{60, 12, 60}, []bool{false, true, true}},
+		{"good after a bad hour", []int{12, 95, 95}, []bool{true, true, true}},
+		{"six hours together", []int{100, 45, 45, 45, 45, 45, 45}, []bool{false, false, false, false, false, false, true}},
+	} {
+		n := &Numbers{}
+		for h, answered := range x.hours {
+			at := numbersHour.Add(time.Duration(h) * time.Hour)
+			for i := range 100 {
+				n.add(Call{From: "+1646" + "2220100", To: e164(4152220000 + uint64(i)*7919), At: at, Answered: i < answered, Seconds: 20})
+			}
+			// The post goes out in the next hour, which has calls by then.
+			n.add(Call{From: "+1646" + "2220199", To: "+1312" + "2220123", At: at.Add(time.Hour)})
+			for range 2 { // a post that failed asks again
+				if got := len(n.Hour(at)) == 1; got != x.want[h] {
+					t.Errorf("%s: hour %d goes out: %v", x.name, h, got)
+				}
+			}
+		}
+	}
+	// A post that failed is judged by the same hours as at first, for six hours.
+	// Then the first of them are gone, and nobody can tell.
+	n := &Numbers{}
+	for h, answered := range []int{100, 45, 45, 45, 45, 45} {
+		for i := range 100 {
+			n.add(Call{From: "+1646" + "2220100", To: e164(4152220000 + uint64(i)*7919), At: numbersHour.Add(time.Duration(h) * time.Hour), Answered: i < answered, Seconds: 20})
+		}
+	}
+	bad := "+1646" + "2220111"
+	for i := range 100 {
+		n.add(Call{From: bad, To: e164(4152220000 + uint64(i)*7919), At: numbersHour.Add(5 * time.Hour)})
+	}
+	for wait := range 3 * keepHours {
+		n.add(Call{From: "+1646" + "2220199", To: "+1312" + "2220123", At: numbersHour.Add(time.Duration(5+wait) * time.Hour)})
+		got := n.Hour(numbersHour.Add(5 * time.Hour))
+		if wait <= keepHours && (len(got) != 1 || got[0].Number != bad) || wait > keepHours && len(got) != 0 {
+			t.Fatalf("goes out after %d hours: %+v", wait, got)
+		}
+	}
+	for _, x := range []struct {
+		what          string
+		called, talks int
+	}{{"few numbers", 20, 20}, {"long talks", 100, 31}} {
+		n := &Numbers{}
+		for i := range 100 {
+			n.add(Call{From: "+1646" + "2220100", To: e164(4152220000 + uint64(i%x.called)*7919), At: numbersHour, Answered: i < 40, Seconds: x.talks})
+		}
+		if got := n.Hour(numbersHour); len(got) != 0 {
+			t.Errorf("%s: %+v", x.what, got)
+		}
+	}
+}
+
+// A call to a number of the operator's own customer came from a carrier.
+func TestACallerThatACarrierBroughtIsNotCounted(t *testing.T) {
+	did := "+1415" + "2220123"
+	n := &Numbers{Inbound: func(from, to string) bool { return to == did }}
+	n.add(Call{From: "+1646" + "2220100", To: did, At: numbersHour})
+	n.add(Call{From: "+1646" + "2220101", To: "+1312" + "2220123", At: numbersHour})
+	if got := counted(n, numbersHour); len(got) != 1 || got[0].Number != "+1646"+"2220101" {
+		t.Errorf("%+v", got)
 	}
 }
 
 func TestNumbersStayInBounds(t *testing.T) {
 	n := &Numbers{}
-	from := func(i int) Call { return Call{From: fmt.Sprintf("+44207%07d", i), At: numbersHour} }
-	for i := range maxNumbers + 500 {
-		n.add(from(i), 1)
+	from := func(i int) Call {
+		return Call{From: fmt.Sprintf("+44207%07d", i), To: "+1312" + "2220123", At: numbersHour}
 	}
-	if got := len(n.Hour(numbersHour)); got != maxNumbers {
+	for i := range maxNumbers + 500 {
+		n.add(from(i))
+	}
+	if got := len(counted(n, numbersHour)); got != maxNumbers {
 		t.Errorf("%d numbers in one hour", got)
 	}
 	later := from(0)
-	later.At = numbersHour.Add(keepHours * time.Hour)
-	n.add(later, 1)
+	later.At = numbersHour.Add(2 * keepHours * time.Hour)
+	n.add(later)
 	if len(n.hour) != 1 {
 		t.Errorf("%d hours kept", len(n.hour))
 	}
-	for _, want := range []int{1, 24, 100, 800} {
-		var x Numbers
-		for i := range want {
-			x.add(from(0), uint64(13_000_000_000+i*7919))
-		}
-		if got := x.Hour(numbersHour)[0].Called; got < want*85/100 || got > want*115/100 {
-			t.Errorf("%d different numbers called: got %d", want, got)
+	for _, prefix := range []string{"+1", "", "7#", "*81*"} {
+		for _, want := range []int{1, 24, 100, 800} {
+			var x Numbers
+			for i := range want {
+				c := from(0)
+				c.To = fmt.Sprintf("%s%d", prefix, 3_122_220_000+i*7919)
+				x.add(c)
+			}
+			if got := counted(&x, numbersHour)[0].Called; got < want*85/100 || got > want*115/100 {
+				t.Errorf("%d different numbers called behind %q: got %d", want, prefix, got)
+			}
 		}
 	}
 }

@@ -27,8 +27,8 @@ type Queue struct {
 	// CleanEvery sends one clean inbound call in N in full as a sample.
 	// Zero sends none. Every clean call is counted in the hourly rollup.
 	CleanEvery int
-	// Flagged returns the calling numbers of customers at review or act in
-	// the hour that starts at the given time. Nil has none.
+	// Flagged returns the bad calling numbers of customers at review or act
+	// in the hour that starts at the given time. Nil has none.
 	Flagged func(hour time.Time) []store.RollupRow
 
 	// cutoff is the last call that was taken before sharing came on again.

@@ -22,15 +22,30 @@ Added
   header. `falcon cdr` reads more forms of a time, and a spam list with quotes.
 - Card terminals and alarm panels no longer make a customer look like a dialer
   when the few numbers they call are next to each other or in their own exchange.
-- Telemetry carries the calling numbers of a customer at `review` or `act`, as
-  hourly counts. No customer name, no score, and no called number. A caller ID
-  next to the called number stays here too. `FALCON_SHARE=false` turns it off.
+- Telemetry carries the bad calling numbers of a customer at `act`, or at
+  `review` for five minutes with calls, as hourly counts. No customer name, no
+  score, and no called number. A caller ID next to the called number stays here
+  too. `FALCON_SHARE=false` turns it off.
+- Fewer calling numbers leave in those counts. A number goes out only when its
+  own calls are bad: about 25 different numbers called in an hour, at most half
+  answered, and short talks. Before, the good numbers of a bad customer or a bad
+  carrier trunk went out too. So did ten digits from a switch in Mexico, India,
+  or China, as a number of a stranger in North America. Now a number without its
+  country code stays here. Save the numbers of your customers with `dids`, and
+  the callers that a carrier brought to them stay here as well.
+- `POST /v1/calls` skips a call longer than 24 hours. An alert webhook that does
+  not answer no longer holds up the score.
 
 Security
 
 - Falcon builds with Go 1.26.10. Its `crypto/x509` rejects certificate
   chains that contain a compromised eMudhra intermediate CA key
   (CVE-2026-111943). A build from source needs Go 1.26.10 or newer.
+- Telemetry no longer names your customer. Before, the event of an outbound
+  call with a caller ID that the customer does not own held its account ID in
+  the reason, and so did an `X-Falcon-Customer` header in the SIP. The headers
+  `Authorization` and `Proxy-Authorization` stay here too. Upgrade if you name
+  your customers to Falcon, or if the SIP you send it has these headers.
 - Telemetry redacts every value of a `Diversion` or `History-Info` header,
   and `Referred-By` in its compact form `b`. Before, when one header held
   several values, only one forwarding number was replaced, and the number

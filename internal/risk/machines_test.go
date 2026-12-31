@@ -106,7 +106,7 @@ func (d *day) file(order string) Score {
 }
 
 // live plays the day as it happens. It returns the minutes at review or act
-// and the calling numbers that go out with telemetry.
+// and the calling numbers that telemetry counts.
 func (d *day) live() (minutes int, told map[string]bool) {
 	for i, c := range d.calls {
 		d.calls[i].At = c.Start.Add(time.Duration(4+d.r.IntN(16)+c.Seconds) * time.Second)
@@ -122,7 +122,7 @@ func (d *day) live() (minutes int, told map[string]bool) {
 			if len(res) > 0 && res[0].Level.rank() > 1 {
 				minutes++
 			}
-			for _, n := range e.Numbers.Hour(tick) {
+			for _, n := range counted(e.Numbers, tick) {
 				told[n.Number] = true
 			}
 		}

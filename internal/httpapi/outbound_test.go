@@ -20,6 +20,7 @@ import (
 	"github.com/callerapi/falcon/internal/alerts"
 	"github.com/callerapi/falcon/internal/fleet"
 	"github.com/callerapi/falcon/internal/score"
+	"github.com/callerapi/falcon/internal/share"
 	"github.com/callerapi/falcon/internal/sipmsg"
 	"github.com/callerapi/falcon/internal/store"
 	"github.com/callerapi/falcon/internal/voice"
@@ -139,6 +140,12 @@ func TestOutboundSpoofIsRejectedAndPaged(t *testing.T) {
 	stored, _, err := srv.Store.EventByCallID(context.Background(), "spoof-1")
 	if err != nil || stored.ID == 0 || data["event_id"] != float64(stored.ID) {
 		t.Fatalf("alert names event %v, stored is %d %v", data["event_id"], stored.ID, err)
+	}
+	// Telemetry gets a hash of the customer, never its name.
+	stored.RawSIP = "INVITE sip:x@carrier.example SIP/2.0\r\nX-Falcon-Customer: acme\r\nProxy-Authorization: Digest username=\"acme\"\r\nauthorization: Digest username=\"acme\"\r\nMax-Forwards: 70\r\n\r\n"
+	shared, _ := json.Marshal(share.Redact(stored, []byte("k")))
+	if s := string(shared); strings.Contains(s, "acme") || !strings.Contains(s, "customer_hmac") || !strings.Contains(s, "A customer presented +") {
+		t.Fatalf("shared: %s", s)
 	}
 	// Unknown customer: no inventory, no spoof verdict, still screened.
 	body := outboundInvite("+18005551234", "+14155550100", "unknown-1")

@@ -83,11 +83,14 @@ func (p *party) add(c Call, from, to uint64) (report, known bool) {
 	if c.At.After(p.last) {
 		p.last = c.At
 	}
-	bad := p.rest
+	group := &p.rest
 	if next {
-		bad = p.walk
+		group = &p.walk
 	}
-	return bad >= steadyMarks && !c.Listed && few[partSequential] == next, p.known
+	if next || !neighbor && !c.Listed {
+		group.call(c.At)
+	}
+	return group.bad && !c.Listed && few[partSequential] == next, p.known
 }
 
 // line is a called number with the times of its last calls that did not repeat,
@@ -368,7 +371,7 @@ func (e *Engine) Add(c Call) {
 		}
 	}
 	if report && e.Numbers != nil {
-		e.Numbers.add(c, to)
+		e.Numbers.add(c)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,7 +59,8 @@ func (s *Server) handleCalls(w http.ResponseWriter, r *http.Request) {
 	for _, c := range in {
 		// A clock that runs ahead must not open a window in the future. A call
 		// from before the window can not count, so it is not reported as taken.
-		if c.Customer = strings.TrimSpace(c.Customer); c.Customer == "" || c.To == "" || c.Seconds < 0 || c.Seconds > 1e7 || c.EndedAt.After(now.Add(time.Minute)) || (!c.EndedAt.IsZero() && !risk.InWindow(c.EndedAt, now)) {
+		// Nobody talks for more than a day.
+		if c.Customer = strings.TrimSpace(c.Customer); c.Customer == "" || c.To == "" || c.Seconds < 0 || c.Seconds > 24*3600 || c.EndedAt.After(now.Add(time.Minute)) || (!c.EndedAt.IsZero() && !risk.InWindow(c.EndedAt, now)) {
 			continue
 		}
 		call := risk.Call{
@@ -110,9 +112,37 @@ func riskWhy(r risk.Result) string {
 	return strings.Join(why, ". ") + "."
 }
 
+// Inbound reports a call that a carrier brought: it goes to a number of one of
+// your customers, and none of them owns the caller. It is the rule of direction
+// for a call that names no customer.
+func (s *Server) Inbound(from, to string) bool {
+	customers := s.customerList(context.Background())
+	owned := func(n string) bool {
+		// The list or the switch can leave the country code out.
+		full := risk.E164(n)
+		return slices.ContainsFunc(customers, func(c store.Customer) bool {
+			return c.Owns(n) || full != n && c.Owns(full) || strings.HasPrefix(full, "+1") && slices.ContainsFunc(c.DIDs, func(d string) bool {
+				d = strings.TrimSpace(d) // with a country code it can look like ten digits of another number
+				return !strings.HasPrefix(d, "+") && !strings.HasPrefix(d, "00") && store.Customer{DIDs: []string{d}}.Owns(full[2:])
+			})
+		})
+	}
+	return owned(to) && !owned(from)
+}
+
 // WatchRisk alerts on a customer that needs a person, until ctx ends. The
 // alert watcher sends each key at most once an hour.
 func (s *Server) WatchRisk(ctx context.Context, every time.Duration) {
+	// A webhook that does not answer takes ten seconds for each alert, and the
+	// score must not wait for it. A minute that finds the last one still
+	// sending is left out, because the next one has the same customers.
+	due := make(chan []risk.Result)
+	defer close(due)
+	go func() {
+		for results := range due {
+			s.riskAlerts(ctx, results)
+		}
+	}()
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -121,15 +151,18 @@ func (s *Server) WatchRisk(ctx context.Context, every time.Duration) {
 			return
 		case now := <-t.C:
 			results := s.Risk.Results(now)
-			s.riskAlerts(ctx, results)
 			s.Risk.Mark(results)
 			s.Risk.Sweep(now)
+			select {
+			case due <- results:
+			default:
+			}
 		}
 	}
 }
 
-// FlaggedNumbers returns the calling numbers of customers that were at review
-// or act in an hour, for telemetry.
+// FlaggedNumbers returns the bad calling numbers of customers that were at
+// review or act in an hour, for telemetry.
 func (s *Server) FlaggedNumbers(hour time.Time) []store.RollupRow {
 	counts := s.Risk.Numbers.Hour(hour)
 	out := make([]store.RollupRow, 0, len(counts))

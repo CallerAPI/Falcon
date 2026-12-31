@@ -211,8 +211,8 @@ func (a *Agg) inSteps(step int) bool {
 	return off*20 < on
 }
 
-// digits packs a phone number into an integer. Ten digits with no plus are
-// read as North American, the way US switches write them. Anything that is
+// digits packs a phone number into an integer. Ten digits with no plus or 00
+// are read as North American, the way US switches write them. Anything that is
 // not a number is 0.
 func digits(s string) uint64 {
 	var n uint64
@@ -232,7 +232,7 @@ func digits(s string) uint64 {
 	if count < 7 || count > 18 {
 		return 0
 	}
-	if count == 10 && !plus {
+	if count == 10 && !plus && n >= 1e8 {
 		n += 1_000_000_0000
 	}
 	return n

@@ -160,28 +160,37 @@ analytics (`FALCON_SHARE_CLEAN_EVERY`, 0 sends none). A clean outbound
 call is never sent, and neither is a caller that shows the called number.
 
 When Falcon scores your customers (see [Score your customers](#score-your-customers-with-no-call-delay))
-and one is at `act`, or at `review` for five minutes, its calling numbers
-travel in hourly counts too: calls, answered calls, talk time, and how many
-different numbers each one called in the hour. These are the numbers that hurt
-every other carrier. The name of the customer, its score, and the called
-numbers stay here. A carrier that brings calls to your numbers is scored the
-same way, so on a carrier trunk that is mostly robocalls the numbers of other
-callers go out too. The counts are kept in memory and not in your local
-database. Never part of them are:
+and one is at `act`, or at `review` for five minutes with calls, its bad
+calling numbers travel in hourly counts too. A number is bad when it called
+about 25 different numbers in one hour, at most half of its calls were
+answered, and those lasted 30 seconds or less on average. Falcon looks at the
+last six hours of the number together. After a number went out once, its later
+hours go out too, so that good calls can speak for it.
 
+A count holds the number, the hour, its calls, how many of them ended, were
+answered, and came from such a customer, the talk time, how many different
+numbers it called, and the time of the first and the last call. The name of
+the customer, its score, and the called numbers stay here. The counts are kept
+in memory and not in your local database. Never part of them are:
+
+- a number whose own calls are good, also when the customer is bad,
 - a caller ID that equals the called number or stands next to it, because it
   is made up and belongs to a stranger,
 - a number that is on the spam list or your deny rules,
-- a number that can not exist, or that does not say its country,
+- a number that does not start with a plus or `00` and its country code, and a
+  North American number that can not exist,
 - the numbers of a STIR/SHAKEN `origid` that is not bad itself, once it has
   200 calls in the hour,
-- the numbers of a customer at `watch` or `ok`.
+- the numbers of a customer at `watch` or `ok`,
+- the caller of a call to a number of a customer you saved with `dids`, unless
+  a customer of yours made the call.
 
-Falcon reads ten digits, and eleven that start with 1, as a North American
-number. A switch in another country that writes its national numbers that way,
-as in Mexico, India, or China, would report numbers of strangers in North
-America. Such a switch must send the country code with a plus or `00`, or run
-with `FALCON_SHARE=false`.
+A carrier that brings calls to your numbers is scored like a customer. Save the
+numbers of your customers, and Falcon knows which calls came in. Without them, a
+number that robocalls you through that carrier is reported too.
+
+Ten digits can be a number in the US, in Mexico, or in India. So a switch that
+sends no country code reports no numbers this way.
 
 What is never sent:
 
@@ -193,6 +202,8 @@ What is never sent:
 | PASSporT (`Identity` header) | Removed. It carries the called number in its `dest` claim. The verification result is sent instead |
 | SDP body | Dropped. It carries media addresses and SRTP keys |
 | Recordings and transcripts | Never in telemetry. Only the voice category and score travel |
+| Name or account ID of your customer | Replaced in the reason text and in `X-Falcon-Customer`. A keyed hash (`customer_hmac`) is sent instead |
+| `Authorization`, `Proxy-Authorization` | Replaced with `REDACTED`. They carry the account of a phone and a hash of its password |
 | Calling number when it equals the called number | Replaced with `REDACTED` and marked `from_equals_to` |
 
 A keyed hash of the called number (`to_hmac`) travels instead of the number.
@@ -235,9 +246,9 @@ other failures the wait doubles from 30 seconds up to 15 minutes. Events
 wait in the local database until they are sent.
 
 If you screen or score outbound calls, the calling number is your customer's.
-Falcon sends one only when a call has a signal or the customer is at `review`
-or `act`. When a customer sells to others, good numbers can be among them. If
-your contracts do not allow that, run that switch with `FALCON_SHARE=false`.
+Falcon sends one only when a call has a signal, or when the customer is at
+`review` or `act` and the calls of the number are bad too. If your contracts do
+not allow that, run that switch with `FALCON_SHARE=false`.
 
 Set `CALLERAPI_API_KEY` to have your account credited for the contribution.
 Without a key the install is anonymous.
@@ -504,9 +515,9 @@ phone company. Only outside evidence finds those: the spam list, refusals, or
 an `origid`. Every address that sends you calls gets a score, also a carrier
 that delivers calls to your numbers. Calls that reach a block of numbers in no
 order got at most 6 of the 35 points for numbers in sequence in our tests, but
-many short calls can still bring that carrier to `watch` or `review`. At
-`review` or `act` the calling numbers on such a carrier trunk are reported too,
-and those are people and companies who called you, not numbers of a customer.
+many short calls can still bring that carrier to `watch` or `review`. Save the
+numbers of your customers with `dids`, and [telemetry](#telemetry-on-by-default-called-party-redacted)
+leaves out the callers that a carrier brought to them.
 
 Some dialers keep their numbers out of sequence. One that shuffles its list or
 calls every second number gets no points for the sequence. One that walks a
@@ -539,8 +550,8 @@ steps of 6 after it, can make normal calls look like a recording. Use the real
 length if the switch has it. The levels were set on simulated traffic, so
 compare the first report with the customers you already know.
 
-Scores and customer names stay in memory on this host. The calling numbers of a
-customer at `review` or `act` are part of [telemetry](#telemetry-on-by-default-called-party-redacted)
+Scores and customer names stay in memory on this host. The bad calling numbers
+of a customer at `review` or `act` are part of [telemetry](#telemetry-on-by-default-called-party-redacted)
 while `FALCON_SHARE` is on. `falcon cdr` sends nothing.
 
 `GET /v1/risk` returns every customer, its reasons, and its busiest caller IDs.
@@ -1405,7 +1416,7 @@ On when `CALLERAPI_API_KEY` is set. `FALCON_BCID=false` turns it off.
 
 Falcon calls `POST /api/bcid/v1/verify` on each screen. The telco is not
 charged. The registered business pays 2 credits when it announces the
-call. A verified check gives the telco 1 credit.
+call.
 
 A spoofed registered brand is a hard reject (`X-Falcon-Block: bcid`).
 A verified or unverified name is returned in `bcid_name` and in

@@ -51,7 +51,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			"effective":  s.Cfg.Share,
 			"endpoint":   s.Cfg.CallerAPIBase + "/api/falcon/v1/telemetry",
 			"credited":   s.Cfg.CallerAPIKey != "",
-			"redacted":   []string{"called number", "called display name", "forwarding numbers", "PASSporT", "SDP body", "recordings", "transcripts"},
+			"redacted":   []string{"called number", "called display name", "forwarding numbers", "PASSporT", "SDP body", "recordings", "transcripts", "customer names and scores"},
 		},
 		"reputation": map[string]any{
 			"configured": s.Cfg.Reputation && s.Cfg.Share,

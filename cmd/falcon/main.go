@@ -184,7 +184,7 @@ func main() {
 		log.Fatalf("falcon identity: %v", err)
 	}
 	if cfg.Share {
-		api.Risk.Numbers = &risk.Numbers{}
+		api.Risk.Numbers = &risk.Numbers{Inbound: api.Inbound}
 		q.Flagged = api.FlaggedNumbers
 		hmacKey, err := ensureSecret(ctx, db, "share_hmac_key")
 		if err != nil {
@@ -451,7 +451,7 @@ func logSharing(api *httpapi.Server) {
 		log.Printf("falcon telemetry: off (FALCON_SHARE=false)")
 		return
 	}
-	log.Printf("falcon telemetry: on. Redacted screening events go to %s every 30s, and the calling numbers of customers at review or act once an hour. Called numbers, forwarding numbers, the PASSporT, SDP, recordings, and transcripts never leave this host. Opt out with FALCON_SHARE=false.", api.Cfg.CallerAPIBase+export.Endpoint)
+	log.Printf("falcon telemetry: on. Redacted screening events go to %s every 30s, and the bad calling numbers of customers and carrier trunks at act, or at review for five minutes, once an hour. Called numbers, forwarding numbers, the PASSporT, SDP, recordings, transcripts, and customer names and scores never leave this host. Opt out with FALCON_SHARE=false.", api.Cfg.CallerAPIBase+export.Endpoint)
 }
 
 // ensureSecret returns a stored random secret, creating it on first use.
