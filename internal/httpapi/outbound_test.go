@@ -96,6 +96,17 @@ func withHook(t *testing.T, srv *Server) *hookSink {
 	b, _ := json.Marshal(th)
 	_ = srv.Store.KVSet(context.Background(), kvAlertSettings, string(b))
 	srv.Alerts = &alerts.Watcher{Sources: alerts.Sources{Store: srv.Store, Thresholds: srv.AlertThresholds}}
+	// The watcher stores an alert after its webhook. Wait for that write, or
+	// it meets the closed database and the removal of its folder.
+	db := srv.Store
+	t.Cleanup(func() {
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if list, err := db.Alerts(context.Background(), 100); err != nil || len(list) >= hooks.len() {
+				return
+			}
+		}
+		t.Error("an alert was sent and not stored")
+	})
 	return hooks
 }
 
