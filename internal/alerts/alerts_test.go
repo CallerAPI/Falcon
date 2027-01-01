@@ -192,6 +192,12 @@ func TestNoSecondAlertWhenTheStoreFailsAfterARestart(t *testing.T) {
 	fire(restarted, "store silent, same hour", 1)
 	now = now.Add(51 * time.Minute)
 	fire(restarted, "store silent, next hour", 2)
+
+	now = now.Add(61 * time.Minute)
+	restarted.FireNow(context.Background(), Fired{Key: "spoof:other", Severity: "critical"})
+	if len(restarted.fired) != 1 {
+		t.Errorf("keys of the last hour stay in memory: %v", restarted.fired)
+	}
 }
 
 // The alert is about calls that a customer sends. Spam to its numbers is not

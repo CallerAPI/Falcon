@@ -110,7 +110,7 @@ func splitList(s string) []string {
 }
 
 func (s *SQLite) Upstreams(ctx context.Context) ([]Upstream, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+upstreamColumns+` FROM upstreams ORDER BY name COLLATE NOCASE, id`)
+	rows, err := s.calls.QueryContext(ctx, `SELECT `+upstreamColumns+` FROM upstreams ORDER BY name COLLATE NOCASE, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,7 @@ func (s *SQLite) Upstreams(ctx context.Context) ([]Upstream, error) {
 }
 
 func (s *SQLite) Upstream(ctx context.Context, id int64) (Upstream, bool, error) {
-	u, err := scanUpstream(s.db.QueryRowContext(ctx, `SELECT `+upstreamColumns+` FROM upstreams WHERE id = ?`, id))
+	u, err := scanUpstream(s.calls.QueryRowContext(ctx, `SELECT `+upstreamColumns+` FROM upstreams WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Upstream{}, false, nil
 	}
@@ -233,7 +233,7 @@ func (s *SQLite) ComplianceLog(ctx context.Context, limit int) ([]ComplianceEntr
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, at_unix, upstream_id, upstream, standing, provider, doc, action, detail FROM compliance_log ORDER BY at_unix DESC, id DESC LIMIT ?`, limit)
+	rows, err := s.reports.QueryContext(ctx, `SELECT id, at_unix, upstream_id, upstream, standing, provider, doc, action, detail FROM compliance_log ORDER BY at_unix DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

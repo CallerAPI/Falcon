@@ -47,7 +47,7 @@ func (s *Server) handleDemo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "demo swap needs the sqlite store"})
 		return
 	}
-	if err := sqlStore.ReplaceFile(demo.DBPath(dir, profile), s.Cfg.DBPath); err != nil {
+	if err := sqlStore.ReplaceFile(demo.DBPath(dir, profile)); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}

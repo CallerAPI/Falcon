@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,6 +58,7 @@ func soon(f func(context.Context) error) error {
 
 func TestReportsUseTheirOwnConnection(t *testing.T) {
 	s, _ := openTest(t)
+	s.stopCheckpoints()
 	addCall(t, s)
 	hold(t, s.db)
 	for range s.calls.Stats().MaxOpenConnections {
@@ -64,11 +66,15 @@ func TestReportsUseTheirOwnConnection(t *testing.T) {
 	}
 	from, to := time.Now().Add(-time.Hour), time.Now().Add(time.Minute)
 	for name, report := range map[string]func(context.Context) error{
-		"Stats":    func(ctx context.Context) error { _, err := s.Stats(ctx, from, to); return err },
-		"Parties":  func(ctx context.Context) error { _, err := s.Parties(ctx, "customer", from, to, 0); return err },
-		"Suspects": func(ctx context.Context) error { _, err := s.Suspects(ctx, from, to, "", 0); return err },
-		"Query":    func(ctx context.Context) error { _, err := s.Query(ctx, Filter{}); return err },
-		"Latency":  func(ctx context.Context) error { _, err := s.Latency(ctx, from, to); return err },
+		"Stats":         func(ctx context.Context) error { _, err := s.Stats(ctx, from, to); return err },
+		"Parties":       func(ctx context.Context) error { _, err := s.Parties(ctx, "customer", from, to, 0); return err },
+		"Suspects":      func(ctx context.Context) error { _, err := s.Suspects(ctx, from, to, "", 0); return err },
+		"Query":         func(ctx context.Context) error { _, err := s.Query(ctx, Filter{}); return err },
+		"Latency":       func(ctx context.Context) error { _, err := s.Latency(ctx, from, to); return err },
+		"FleetPending":  func(ctx context.Context) error { _, err := s.FleetPending(ctx, 0); return err },
+		"AuditLog":      func(ctx context.Context) error { _, err := s.AuditLog(ctx, 0); return err },
+		"Alerts":        func(ctx context.Context) error { _, err := s.Alerts(ctx, 0); return err },
+		"ComplianceLog": func(ctx context.Context) error { _, err := s.ComplianceLog(ctx, 0); return err },
 	} {
 		if err := soon(report); err != nil {
 			t.Errorf("%s waits: %v", name, err)
@@ -121,6 +127,9 @@ func TestCallsDoNotWaitForReportsOrInserts(t *testing.T) {
 		"KVGet":        func(ctx context.Context) error { _, err := s.KVGet(ctx, "key"); return err },
 		"Rules":        func(ctx context.Context) error { _, err := s.Rules(ctx); return err },
 		"Routes":       func(ctx context.Context) error { _, err := s.Routes(ctx); return err },
+		"Upstreams":    func(ctx context.Context) error { _, err := s.Upstreams(ctx); return err },
+		"Upstream":     func(ctx context.Context) error { _, _, err := s.Upstream(ctx, 1); return err },
+		"LiveCalls":    func(ctx context.Context) error { _, err := s.LiveCalls(ctx); return err },
 	} {
 		if err := soon(read); err != nil {
 			t.Errorf("%s waits: %v", name, err)
@@ -140,6 +149,16 @@ func TestSamplesSinceUsesThePartialIndexes(t *testing.T) {
 		if !strings.Contains(plan, index) {
 			t.Errorf("customer %q: %s, want %s", customer, plan, index)
 		}
+	}
+}
+
+// The filter looks for a clip of every call it passes. Without the index each
+// look reads all clips.
+func TestRecordedFilterDoesNotReadEveryClip(t *testing.T) {
+	s, _ := openTest(t)
+	q, args := queryFor(Filter{Recorded: true})
+	if plan := planOf(t, s, q, args...); !strings.Contains(plan, "voice_samples_call_id") || strings.Contains(plan, "SCAN vs") {
+		t.Errorf("plan:\n%s", plan)
 	}
 }
 
@@ -176,7 +195,7 @@ func TestCallerActivityReadsOnlyTheIndex(t *testing.T) {
 }
 
 func TestReadsUseTheFileAfterReplaceFile(t *testing.T) {
-	s, path := openTest(t)
+	s, _ := openTest(t)
 	other, src := openTest(t)
 	addCall(t, other)
 	if err := other.Close(); err != nil {
@@ -194,18 +213,33 @@ func TestReadsUseTheFileAfterReplaceFile(t *testing.T) {
 	if a, b := count(); a != 0 || b != 0 {
 		t.Fatalf("before: %d and %d calls", a, b)
 	}
-	calls, reports := s.calls, s.reports
+	// With -race: a call is scored and a page is open while the file changes.
+	busy, stop := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for busy.Err() == nil {
+			if _, err := s.CallerActivity(ctx, "caller", hour); err != nil {
+				t.Error(err)
+			}
+		}
+	})
 	s.scrubbed.Store(1)
-	if err := s.ReplaceFile(src, path); err != nil {
+	if err := s.ReplaceFile(src); err != nil {
 		t.Fatal(err)
 	}
+	stop()
+	wg.Wait()
 	if s.scrubbed.Load() != 0 {
 		t.Error("the clean-up skips calls of the new file")
 	}
-	if calls.Ping() == nil || reports.Ping() == nil {
-		t.Error("a connection to the old file is still open")
-	}
 	if a, b := count(); a != 1 || b != 1 {
 		t.Errorf("after: call read sees %d calls, report %d, want 1", a, b)
+	}
+	if err := s.ReplaceFile(src + ".missing"); err == nil {
+		t.Error("no error for a file that does not exist")
+	}
+	addCall(t, s)
+	if a, b := count(); a != 2 || b != 2 {
+		t.Errorf("after a failure: call read sees %d calls, report %d, want 2", a, b)
 	}
 }

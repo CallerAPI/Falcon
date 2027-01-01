@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -145,14 +148,105 @@ func TestTheWALIsEmptiedInTheBackground(t *testing.T) {
 	})
 }
 
+// A long write has the connection for one second around every round. The WAL
+// must still be emptied, or it grows as long as that goes on. When it can
+// not be emptied, the log says why the disk fills.
+func TestTheWALIsEmptiedUnderLongWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var out strings.Builder
+		log.SetOutput(&out)
+		defer log.SetOutput(os.Stderr)
+		s, path := openTest(t)
+		write := func(d time.Duration) {
+			conn, err := s.db.Conn(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(d)
+			_ = conn.Close()
+		}
+		time.Sleep(time.Second)
+		addCall(t, s)
+		for range 4 {
+			time.Sleep(checkpointEvery - 2*time.Second)
+			write(2 * time.Second)
+		}
+		synctest.Wait()
+		if n := walSize(t, path); n != 0 || out.Len() != 0 {
+			t.Errorf("WAL has %d bytes after four rounds, log %q", n, out.String())
+		}
+		write(70 * time.Second)
+		synctest.Wait()
+		if n := strings.Count(out.String(), "not emptied for a minute"); n != 1 {
+			t.Errorf("%d warnings after 70 seconds: %q", n, out.String())
+		}
+	})
+}
+
+// A backup reads the file for minutes, and the WAL can not be emptied then.
+// A checkpoint must not keep the connection of the new calls until it ends.
+func TestCheckpointDoesNotWaitForAnotherProgram(t *testing.T) {
+	s, path := openTest(t)
+	s.stopCheckpoints()
+	other, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	backup, err := other.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := backup.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	addCall(t, s)
+	start := time.Now()
+	if emptied, err := s.checkpoint(context.Background(), checkpointWait); emptied || err != nil {
+		t.Errorf("while the backup reads: emptied %v, %v", emptied, err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("new calls waited %s for the backup", d)
+	}
+	if err := s.db.QueryRow(`PRAGMA busy_timeout`).Scan(&n); err != nil || n != 5000 {
+		t.Errorf("a write now waits %d ms for another program, %v", n, err)
+	}
+	_ = backup.Rollback()
+	if emptied, err := s.checkpoint(context.Background(), checkpointWait); !emptied || err != nil || walSize(t, path) != 0 {
+		t.Errorf("after the backup: emptied %v, WAL %d bytes, %v", emptied, walSize(t, path), err)
+	}
+}
+
+// A caller that gives up gets its answer then, not when the database is
+// free again.
+func TestReadOfAQueuedCallKeepsTheTimeLimit(t *testing.T) {
+	s, _ := openTest(t)
+	busy, err := s.db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(3*time.Second, func() { _ = busy.Close() })
+	s.Queue(call("queued"), func(Event, error) {})
+	start := time.Now()
+	err = soon(func(ctx context.Context) error { _, _, err := s.EventByCallID(ctx, "queued"); return err })
+	if d := time.Since(start); d > 2*time.Second || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("came back after %s with %v", d, err)
+	}
+	if err := busy.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
 // The checkpoint has the report connection. While a long write has the
 // other one, it must give the reports theirs back.
 func TestCheckpointDoesNotWaitForALongWrite(t *testing.T) {
 	s, _ := openTest(t)
+	s.stopCheckpoints()
 	addCall(t, s)
 	hold(t, s.db, "BEGIN IMMEDIATE", "UPDATE events SET risk_score = 1")
 	start := time.Now()
-	if err := s.checkpoint(context.Background()); err != nil {
+	if _, err := s.checkpoint(context.Background(), checkpointWait); err != nil {
 		t.Fatal(err)
 	}
 	if d := time.Since(start); d > time.Second {

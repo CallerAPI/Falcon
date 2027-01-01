@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -254,6 +255,8 @@ func (w *Watcher) claim(ctx context.Context, key string, cooldown time.Duration)
 		w.fired[key] = last
 		return false
 	}
+	// Some keys hold a calling number, so the old ones must go.
+	maps.DeleteFunc(w.fired, func(_ string, at time.Time) bool { return now.Sub(at) >= cooldown })
 	w.fired[key] = now
 	return true
 }

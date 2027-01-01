@@ -350,7 +350,8 @@ func main() {
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdown)
-	// The bridge hangs up its calls on both legs before the process exits.
+	// The bridge hangs up its calls on both legs before the process exits. The
+	// redirect server answers the calls that it still screens.
 	select {
 	case <-sipDone:
 	case <-time.After(10 * time.Second):
@@ -394,7 +395,6 @@ func startSIP(ctx context.Context, cfg config.Config, api *httpapi.Server, db *s
 		startBridge(ctx, cfg, api, db, peers, done)
 		return
 	}
-	defer close(done)
 	sip, err := sipserver.New(sipserver.Config{
 		Listen:       cfg.SIPListen,
 		Peers:        peers,
@@ -408,6 +408,7 @@ func startSIP(ctx context.Context, cfg config.Config, api *httpapi.Server, db *s
 	go func() {
 		log.Printf("falcon sip redirect listening on %s (udp+tcp, peers=%d, 302 continue / 603 reject)", cfg.SIPListen, len(peers))
 		_ = sip.Serve(ctx)
+		close(done)
 	}()
 }
 

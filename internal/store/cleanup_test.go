@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,9 +138,41 @@ func TestJanitorLogsWhatIsDoneBeforeAnError(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	stop() // one round
 	Janitor(ctx, failingCleanup{t: t}, func() Retention { return Retention{Events: time.Hour, RawSIP: time.Hour} })
-	for _, want := range []string{"scrub: disk", "raw SIP from 3 events", "prune: disk", "pruned 3 events"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("no %q in the log:\n%s", want, out.String())
+	// In this order: an event that is deleted needs no blanking.
+	rest := out.String()
+	for _, want := range []string{"prune: disk", "pruned 3 events", "scrub: disk", "raw SIP from 3 events"} {
+		var found bool
+		if _, rest, found = strings.Cut(rest, want); !found {
+			t.Errorf("no %q in the log, or too early:\n%s", want, out.String())
 		}
 	}
+}
+
+// One round deletes all expired recordings, however many there are.
+func TestJanitorDeletesEveryExpiredRecording(t *testing.T) {
+	s, _ := openTest(t)
+	dir := t.TempDir()
+	for i := range 2100 {
+		if err := os.WriteFile(filepath.Join(dir, strconv.Itoa(i+1)+".wav"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const numbers = `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < ?) `
+	if _, err := s.db.Exec(`INSERT INTO media_calls (call_id, started_unix, recording) `+numbers+`SELECT i, i, i || '.wav' FROM c`, 1200); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO voice_samples (event_id, call_id, at_unix, audio_path) `+numbers+`SELECT 0, i, i, i || '.wav' FROM c`, 2100); err != nil {
+		t.Fatal(err)
+	}
+	r := Retention{Recordings: time.Hour, RecordingsDir: dir}
+	pruneRecordings(context.Background(), s, r)
+	left, err := os.ReadDir(dir)
+	if err != nil || len(left) != 0 {
+		t.Errorf("%d expired recordings are still there, %v", len(left), err)
+	}
+	// It must end when the database takes no change.
+	if _, err := s.db.Exec(`UPDATE media_calls SET recording = '1.wav'; PRAGMA query_only(1)`); err != nil {
+		t.Fatal(err)
+	}
+	pruneRecordings(context.Background(), s, r)
 }

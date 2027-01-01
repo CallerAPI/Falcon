@@ -36,6 +36,7 @@ type fakeScreen struct {
 	db     *store.SQLite
 	action score.Action
 	held   string
+	before func()
 	mu     sync.Mutex
 	last   httpapi.ScreenRequest
 }
@@ -43,7 +44,14 @@ type fakeScreen struct {
 func (f *fakeScreen) Screen(ctx context.Context, req httpapi.ScreenRequest) (score.Result, error) {
 	f.mu.Lock()
 	f.last = req
+	before := f.before
 	f.mu.Unlock()
+	if before != nil {
+		before()
+	}
+	if err := ctx.Err(); err != nil {
+		return score.Result{}, err
+	}
 	callID := ""
 	for _, line := range strings.Split(req.RawSIP, "\n") {
 		if name, val, ok := strings.Cut(line, ":"); ok && strings.EqualFold(strings.TrimSpace(name), "call-id") {
@@ -2107,6 +2115,71 @@ func TestStopKeepsTheRowOfACarriedCall(t *testing.T) {
 	}
 	if rows, err := h.db.LiveCalls(context.Background()); err != nil || len(rows) != 0 {
 		t.Errorf("%d ended calls are still saved as live, %v", len(rows), err)
+	}
+}
+
+// failingLog is a database that does not take the row of a new call.
+type failingLog struct {
+	*store.SQLite
+	failed *atomic.Bool
+}
+
+func (l failingLog) InsertMediaCall(ctx context.Context, m store.MediaCall) (int64, error) {
+	if !l.failed.Swap(true) {
+		return 0, errors.New("disk")
+	}
+	return l.SQLite.InsertMediaCall(ctx, m)
+}
+
+// Without its row a carried call is missing on its route and in the FAS
+// counts.
+func TestRowThatFailedIsWrittenAtTheEndOfTheCall(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionAllow, carryAll: true, calls: func(db *store.SQLite) CallLog { return failingLog{db, new(atomic.Bool)} }})
+	caller, callee := newEndpoint(t), newEndpoint(t)
+	h.sw.onB = answerWith(callee.port(), false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	dlgA, _, err := h.sw.call(ctx, h.bridgeAddr(), caller.port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dlgA.Ack(ctx)
+	if err := dlgA.Bye(ctx); err != nil {
+		t.Fatal(err)
+	}
+	callID := callIDOf(dlgA.InviteRequest)
+	waitFor(t, "the row", 5*time.Second, func() bool { return h.mediaRow(callID).EndMS > 0 })
+	if row := h.mediaRow(callID); row.Carry != CarryEvery || row.From == "" || row.Status != 200 || row.EndedBy != endCaller || row.EventID == 0 {
+		t.Errorf("row %+v", row)
+	}
+}
+
+// Main closes the database when Serve returns. A call that is being screened
+// then must be done, or it is not stored.
+func TestStopWaitsForACallBeingScreened(t *testing.T) {
+	h := newHarness(t, options{action: score.ActionReject})
+	screening, goOn := make(chan struct{}), make(chan struct{})
+	h.screen.mu.Lock()
+	h.screen.before = func() { close(screening); <-goOn }
+	h.screen.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	answer := make(chan []int, 1)
+	go func() { _, codes, _ := h.sw.call(ctx, h.bridgeAddr(), 30000); answer <- codes }()
+	<-screening
+	h.cancel()
+	select {
+	case <-h.done:
+		t.Error("Serve returned while a call was being screened")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(goOn)
+	<-h.done
+	if codes := <-answer; !slices.Contains(codes, 603) {
+		t.Errorf("a call that must be rejected got %v", codes)
+	}
+	if events, err := h.db.Query(ctx, store.Filter{}); err != nil || len(events) != 1 {
+		t.Errorf("%d calls stored, %v", len(events), err)
 	}
 }
 

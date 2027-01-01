@@ -71,7 +71,13 @@ func (s *Server) onInvite(req *sip.Request, tx sip.ServerTransaction) {
 	}
 	_ = tx.Respond(sip.NewResponseFromRequest(req, 100, "Trying", nil))
 	received := time.Now()
-	base := s.base()
+	// A stop waits until the call is screened, or it would not be stored. It
+	// does not cut the screening short, which could change the answer.
+	running := s.track(&s.setups)
+	if running {
+		defer s.setups.Done()
+	}
+	base := context.WithoutCancel(s.base())
 	usual := ""
 	if backToSwitch {
 		usual = config.DirectionOutbound
@@ -125,12 +131,11 @@ func (s *Server) onInvite(req *sip.Request, tx sip.ServerTransaction) {
 		s: s, id: callIDOf(req), peer: peer, host: s.mediaHost(peer.Addr()), started: received,
 		route: route, reason: d.Reason, aReq: req, aTx: tx, aOffer: offer, done: make(chan struct{}),
 	}
-	if !s.track(&s.setups) {
+	if !running {
 		res.Headers["X-Falcon-Bridge"] = "stopping"
 		respond(req, tx, s.cfg.PassStatus, reasonPhrase(s.cfg.PassStatus), res.Headers)
 		return
 	}
-	defer s.setups.Done()
 	c.run()
 }
 
@@ -1035,6 +1040,12 @@ func (c *call) finish() {
 	ev, found, _ := c.s.calls.EventByCallID(ctx, c.id)
 	if found {
 		row.EventID = ev.ID
+	}
+	if row.ID == 0 && stored != nil { // The database did not take the row at the start.
+		var err error
+		if row.ID, err = c.s.calls.InsertMediaCall(ctx, row); err != nil {
+			log.Printf("falcon bridge: store %s: %v", c.id, err)
+		}
 	}
 	if row.ID != 0 {
 		if err := c.s.calls.UpdateMediaCall(ctx, row); err != nil {

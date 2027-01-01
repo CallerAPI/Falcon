@@ -31,15 +31,7 @@ type Retention struct {
 func Janitor(ctx context.Context, s Store, current func() Retention) {
 	run := func() {
 		r := current()
-		if r.RawSIP > 0 {
-			n, err := s.ScrubRawSIP(ctx, time.Now().Add(-r.RawSIP))
-			if err != nil {
-				log.Printf("falcon janitor: scrub: %v", err)
-			}
-			if n > 0 {
-				log.Printf("falcon janitor: scrubbed raw SIP from %d events older than %s", n, r.RawSIP)
-			}
-		}
+		// First, so that no event is blanked and then deleted.
 		if r.Events > 0 {
 			n, err := s.Prune(ctx, time.Now().Add(-r.Events))
 			if err != nil {
@@ -49,10 +41,17 @@ func Janitor(ctx context.Context, s Store, current func() Retention) {
 				log.Printf("falcon janitor: pruned %d events older than %s", n, r.Events)
 			}
 		}
+		if r.RawSIP > 0 {
+			n, err := s.ScrubRawSIP(ctx, time.Now().Add(-r.RawSIP))
+			if err != nil {
+				log.Printf("falcon janitor: scrub: %v", err)
+			}
+			if n > 0 {
+				log.Printf("falcon janitor: scrubbed raw SIP from %d events older than %s", n, r.RawSIP)
+			}
+		}
 		if r.Recordings > 0 && r.RecordingsDir != "" {
-			cctx, cancel := context.WithTimeout(ctx, time.Minute)
-			defer cancel()
-			if n := pruneRecordings(cctx, s, r); n > 0 {
+			if n := pruneRecordings(ctx, s, r); n > 0 {
 				log.Printf("falcon janitor: deleted %d recordings older than %s", n, r.Recordings)
 			}
 		}
@@ -70,28 +69,40 @@ func Janitor(ctx context.Context, s Store, current func() Retention) {
 	}
 }
 
+// pruneRecordings goes on until no recording is too old. It ends when the
+// database takes no change, or it would find the same recordings for ever.
 func pruneRecordings(ctx context.Context, s Store, r Retention) int {
+	const step = 1000
 	before := time.Now().Add(-r.Recordings)
 	deleted := 0
-	calls, err := s.ExpiredRecordings(ctx, before, 1000)
-	if err != nil {
-		log.Printf("falcon janitor: recordings: %v", err)
-	}
-	for _, m := range calls {
-		if removeRecording(r.RecordingsDir, m.Recording) {
-			deleted++
+	for more := true; more; {
+		calls, err := s.ExpiredRecordings(ctx, before, step)
+		if err != nil {
+			log.Printf("falcon janitor: recordings: %v", err)
 		}
-		_ = s.ClearRecording(ctx, m.ID)
-	}
-	samples, err := s.ExpiredVoiceAudio(ctx, before, 1000)
-	if err != nil {
-		log.Printf("falcon janitor: voice audio: %v", err)
-	}
-	for _, v := range samples {
-		if removeRecording(r.RecordingsDir, v.AudioPath) {
-			deleted++
+		for _, m := range calls {
+			if removeRecording(r.RecordingsDir, m.Recording) {
+				deleted++
+			}
+			if err := s.ClearRecording(ctx, m.ID); err != nil {
+				log.Printf("falcon janitor: recordings: %v", err)
+				return deleted
+			}
 		}
-		_ = s.ClearVoiceAudio(ctx, v.ID)
+		samples, err := s.ExpiredVoiceAudio(ctx, before, step)
+		if err != nil {
+			log.Printf("falcon janitor: voice audio: %v", err)
+		}
+		for _, v := range samples {
+			if removeRecording(r.RecordingsDir, v.AudioPath) {
+				deleted++
+			}
+			if err := s.ClearVoiceAudio(ctx, v.ID); err != nil {
+				log.Printf("falcon janitor: voice audio: %v", err)
+				return deleted
+			}
+		}
+		more = len(calls) == step || len(samples) == step
 	}
 	return deleted
 }

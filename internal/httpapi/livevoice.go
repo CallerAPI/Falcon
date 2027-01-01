@@ -144,16 +144,11 @@ func (s *Server) liveSample(ctx context.Context, ev liveEvent) (store.VoiceSampl
 		return store.VoiceSample{}, err
 	}
 	sample := store.VoiceSample{CallID: ev.CallID, Provider: LiveProvider, From: ev.From}
-	if events, err := s.Store.Query(ctx, store.Filter{Q: ev.CallID, Limit: 5}); err == nil {
-		for _, e := range events {
-			if e.CallID == ev.CallID {
-				sample.EventID = e.ID
-				sample.Customer = e.Customer
-				if sample.From == "" {
-					sample.From = e.From
-				}
-				break
-			}
+	if e, ok, err := s.Store.EventByCallID(ctx, ev.CallID); err == nil && ok {
+		sample.EventID = e.ID
+		sample.Customer = e.Customer
+		if sample.From == "" {
+			sample.From = e.From
 		}
 	}
 	id, err := s.Store.AddVoiceSample(ctx, sample)

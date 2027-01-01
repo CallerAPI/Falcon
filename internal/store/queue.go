@@ -19,6 +19,10 @@ const maxQueue = 20000
 // checkpointEvery is how often the WAL goes into the database.
 const checkpointEvery = 5 * time.Second
 
+// checkpointWait is how long a checkpoint first waits for a long write. Each
+// round in vain doubles it.
+const checkpointWait = 200 * time.Millisecond
+
 var errQueueFull = errors.New("too many calls wait for the database")
 
 type queued struct {
@@ -63,6 +67,18 @@ func (s *SQLite) flush() {
 	}
 }
 
+// flushFor is flush for a caller that waits no longer than its ctx.
+func (s *SQLite) flushFor(ctx context.Context) error {
+	stored := make(chan struct{})
+	go func() { s.flush(); close(stored) }()
+	select {
+	case <-stored:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (s *SQLite) insertBatch(batch []queued) error {
 	if len(batch) == 0 {
 		return nil
@@ -87,9 +103,19 @@ func (s *SQLite) insertBatch(batch []queued) error {
 func (s *SQLite) checkpoints(ctx context.Context) {
 	t := time.NewTicker(checkpointEvery)
 	defer t.Stop()
+	wait, emptied := checkpointWait, time.Now()
 	for {
-		if err := s.checkpoint(ctx); err != nil && ctx.Err() == nil {
+		ok, err := s.checkpoint(ctx, wait)
+		if err != nil && ctx.Err() == nil {
 			log.Printf("falcon checkpoint: %v", err)
+		}
+		// A long write must not win every round, or the WAL grows with it.
+		wait = min(2*wait, checkpointEvery)
+		if ok {
+			wait, emptied = checkpointWait, time.Now()
+		} else if time.Since(emptied) > time.Minute {
+			log.Printf("falcon checkpoint: the -wal file of the database was not emptied for a minute and grows. Another program, such as a backup, or a long write holds it.")
+			emptied = time.Now()
 		}
 		select {
 		case <-ctx.Done():
@@ -101,26 +127,34 @@ func (s *SQLite) checkpoints(ctx context.Context) {
 
 // checkpoint copies the WAL into the database and empties it. That only
 // works while no report reads, so it takes the report connection, which a
-// long report gives back after each statement.
-func (s *SQLite) checkpoint(ctx context.Context) error {
+// long report gives back after each statement. It reports whether the WAL is
+// empty.
+func (s *SQLite) checkpoint(ctx context.Context, wait time.Duration) (bool, error) {
 	reports, err := s.reports.Conn(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer reports.Close()
 	// Most of the work is here, and calls are stored meanwhile.
 	if _, err := reports.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`); err != nil {
-		return err
+		return false, err
 	}
 	// The little that is left needs the write connection. When a long write
 	// has it, the next round tries again, so that reports do not wait.
-	wait, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	free, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	db, err := s.db.Conn(wait)
+	db, err := s.db.Conn(free)
 	if err != nil {
-		return nil
+		return false, nil
 	}
 	defer db.Close()
-	_, err = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
-	return err
+	// New calls wait now. Another program that reads the file can take
+	// minutes, so SQLite waits for it only a moment.
+	if _, err := db.ExecContext(ctx, `PRAGMA busy_timeout(200)`); err != nil {
+		return false, err
+	}
+	defer db.ExecContext(context.WithoutCancel(ctx), `PRAGMA busy_timeout(5000)`)
+	var busy, pages, copied int
+	err = db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &pages, &copied)
+	return err == nil && busy == 0, err
 }

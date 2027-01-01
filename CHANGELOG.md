@@ -149,19 +149,37 @@ Changed
   carried call on or answers it. If Falcon crashes in the moment a carried
   call is answered, the next start may not know that call and can not hang
   it up. The switch's own RTP timeout then ends it, so keep it on.
-- Upgrade note: the first start adds three indexes to the database. That
-  took 9 seconds with 420,000 stored calls and takes longer with more.
-  Falcon does not answer until it is done, and the adapters let calls
-  through.
-- Upgrade note: the first start replaces two indexes with one. That took
-  0.4 seconds with 180,000 stored calls and 8 to 10 seconds with
-  1,800,000. Falcon does not answer until it is done.
+- Upgrade note: the first start builds new indexes over all stored calls. That
+  took 11 to 14 seconds per million calls in our test on two cores, and takes
+  longer on a slow disk. Falcon does not answer until it is done, and the
+  adapters let calls through.
 - Leave free disk space beside the database. `falcon.db-wal` grows while
   the dashboard or an export reads many calls, and is emptied a few
   seconds after.
 
 Fixed
 
+- A normal stop waits for the calls that are still being screened, in SIP
+  redirect mode and on the call bridge. They are stored and the switch gets the
+  right answer. Before, such a call could be lost. In redirect mode a call that
+  had to be rejected could get `302` over TCP, and got no answer over UDP. A
+  call that comes in after the stop can still get no answer.
+- A program that reads the database for a long time, such as a backup, no longer
+  makes new calls wait up to 5 seconds to be stored, again and again. While it
+  reads, `falcon.db-wal` grows, and after a minute the log says so.
+- The hourly clean-up deletes every recording that is too old. Before, it deleted
+  at most 1,000 recordings of the call bridge and 1,000 voice clips an hour, so
+  with more than that they stayed past the retention time.
+- The filter for calls with a recording answers fast when many voice clips are
+  stored. With 200,000 clips it took more than 20 seconds in our test, now less
+  than one. The first start after the upgrade adds an index for it, which took
+  0.2 seconds with 200,000 clips.
+- When the database did not take the row of a carried call at its start, the
+  bridge writes it at the end of the call. Before, the call was missing in the
+  figures of its route.
+- A live voice verdict that arrives before its call is stored is linked to that
+  call. Before, it had no call, and no customer.
+- Demo mode: a change of the profile while a page is open can not stop Falcon.
 - Live reputation keeps the plus of a caller ID with ten digits. Before, Falcon
   took it off, so such a number from abroad looked the same as a North American
   number without the 1. A trunk that puts a plus in front of ten national

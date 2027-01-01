@@ -38,7 +38,7 @@ func (s *SQLite) DeleteLiveCall(ctx context.Context, callID string) error {
 
 // LiveCalls lists every stored row.
 func (s *SQLite) LiveCalls(ctx context.Context) ([]LiveCall, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT call_id, a_invite, a_ok, b_invite, b_ok, saved_unix FROM live_calls`)
+	rows, err := s.calls.QueryContext(ctx, `SELECT call_id, a_invite, a_ok, b_invite, b_ok, saved_unix FROM live_calls`)
 	if err != nil {
 		return nil, err
 	}

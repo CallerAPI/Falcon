@@ -83,6 +83,7 @@ type Server struct {
 
 	dropped atomic.Uint64
 	sem     chan struct{}
+	wg      sync.WaitGroup // the listeners and the requests they read
 }
 
 // New validates the configuration and binds the sockets, so a bad address
@@ -124,14 +125,17 @@ func New(cfg Config, s Screener) (*Server, error) {
 func (s *Server) UDPAddr() net.Addr { return s.udp.LocalAddr() }
 func (s *Server) TCPAddr() net.Addr { return s.tcp.Addr() }
 
-// Serve runs both listeners until ctx ends.
+// Serve runs both listeners until ctx ends and the calls that are being
+// screened then have their answer.
 func (s *Server) Serve(ctx context.Context) error {
-	go s.serveUDP(ctx)
-	go s.serveTCP(ctx)
+	s.wg.Go(func() { s.serveUDP(ctx) })
+	s.wg.Go(func() { s.serveTCP(ctx) })
 	go s.sweep(ctx)
 	<-ctx.Done()
-	_ = s.udp.Close()
+	_ = s.udp.SetReadDeadline(time.Now()) // the answers still go out
 	_ = s.tcp.Close()
+	s.wg.Wait()
+	_ = s.udp.Close()
 	return nil
 }
 
@@ -171,12 +175,12 @@ func (s *Server) serveUDP(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		}
-		go func() {
+		s.wg.Go(func() {
 			defer func() { <-s.sem }()
 			s.handle(ctx, raw, peer, "UDP", func(resp []byte) {
 				_, _ = s.udp.WriteToUDPAddrPort(resp, peer)
 			})
-		}()
+		})
 	}
 }
 
@@ -189,7 +193,7 @@ func (s *Server) serveTCP(ctx context.Context) {
 			}
 			continue
 		}
-		go s.serveConn(ctx, conn)
+		s.wg.Go(func() { s.serveConn(ctx, conn) })
 	}
 }
 
@@ -200,6 +204,8 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
 		s.dropped.Add(1)
 		return
 	}
+	// A stop ends the wait for the next request.
+	defer context.AfterFunc(ctx, func() { _ = conn.(*net.TCPConn).CloseRead() })()
 	rd := bufio.NewReaderSize(conn, 16*1024)
 	var wmu sync.Mutex
 	write := func(resp []byte) {
@@ -208,7 +214,7 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		_, _ = conn.Write(resp)
 	}
-	for {
+	for ctx.Err() == nil {
 		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		raw, err := readFrame(rd)
 		if err != nil {
@@ -311,7 +317,8 @@ func (s *Server) handleInvite(ctx context.Context, msg *sipmsg.Message, peer net
 	}
 	write(s.response(msg, 100, "Trying", nil, ""))
 
-	sctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
+	// Not with ctx: a stop would let a call through that must be rejected.
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.Timeout)
 	defer cancel()
 	req := httpapi.ScreenRequest{
 		RawSIP:     msg.Raw,

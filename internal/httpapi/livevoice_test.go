@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/callerapi/falcon/internal/score"
+	"github.com/callerapi/falcon/internal/store"
 )
 
 func signedPost(t *testing.T, srv *Server, key string, body map[string]any) *httptest.ResponseRecorder {
@@ -129,6 +130,18 @@ func TestLiveVerdictFlow(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if hooks.len() != 1 {
 		t.Fatalf("cooldown: pages = %d", hooks.len())
+	}
+}
+
+// The first event of a session can come before the call is stored.
+func TestLiveVerdictOfACallThatIsStillQueued(t *testing.T) {
+	srv, _ := newTestServer(t)
+	srv.Cfg.CallerAPIKey = "acct-key"
+	srv.Store.Queue(store.Event{CallID: "queued", Customer: "acme", From: "caller"}, func(store.Event, error) {})
+	w := signedPost(t, srv, "acct-key", map[string]any{"type": "session.started", "session_id": "s1", "call_id": "queued"})
+	sample, _, err := srv.Store.VoiceSampleByCallID(t.Context(), "queued")
+	if w.Code != http.StatusAccepted || err != nil || sample.EventID == 0 || sample.Customer != "acme" || sample.From != "caller" {
+		t.Errorf("%d %s, sample %+v, %v", w.Code, w.Body, sample, err)
 	}
 }
 

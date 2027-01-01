@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -21,7 +20,7 @@ import (
 	"github.com/callerapi/falcon/internal/lists"
 	"github.com/callerapi/falcon/internal/score"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // SQLite is the one store. One file, WAL mode, one writer. Reads have
@@ -69,10 +68,8 @@ func (s *SQLite) open(path string) error {
 	}
 	db.SetMaxOpenConns(1)
 	s.db = db
-	s.scrubbed.Store(0)
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
-		s.db = nil
 		return err
 	}
 	for _, r := range []struct {
@@ -96,48 +93,33 @@ func (s *SQLite) open(path string) error {
 
 // Checkpoint flushes WAL so a copy of the file is complete.
 func (s *SQLite) Checkpoint() error {
-	if s.db == nil {
-		return nil
-	}
 	_, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return err
 }
 
-// ReplaceFile closes the current file, copies src onto dest, and opens dest.
-func (s *SQLite) ReplaceFile(src, dest string) error {
-	s.flushMu.Lock() // queued calls go into the new file
-	defer s.flushMu.Unlock()
-	s.closeReaders()
-	if s.db != nil {
-		_ = s.Checkpoint()
-		if err := s.db.Close(); err != nil {
+// ReplaceFile puts the content of the database file src in place of what is
+// stored. It is one transaction: a reader sees the old calls or the new
+// ones, and an error leaves the old ones.
+func (s *SQLite) ReplaceFile(src string) error {
+	conn, err := s.db.Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	err = conn.Raw(func(c any) error {
+		restore, err := c.(interface {
+			NewRestore(string) (*sqlite.Backup, error)
+		}).NewRestore("file:" + src + "?mode=ro&immutable=1")
+		if err != nil {
 			return err
 		}
-		s.db = nil
-	}
-	for _, p := range []string{dest, dest + "-wal", dest + "-shm"} {
-		_ = os.Remove(p)
-	}
-	in, err := os.Open(src)
-	if err != nil {
+		_, err = restore.Step(-1)
+		return errors.Join(err, restore.Finish())
+	})
+	if err := errors.Join(err, conn.Close()); err != nil {
 		return err
 	}
-	defer in.Close()
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return err
-	}
-	out, err := os.Create(dest)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	return s.open(dest)
+	s.scrubbed.Store(0)
+	return s.migrate()
 }
 
 const eventColumns = `id, received_at, action, risk_score, source_ip, from_num, to_num, call_id, user_agent, attest,
@@ -237,6 +219,7 @@ CREATE TABLE IF NOT EXISTS voice_samples (
 );
 CREATE INDEX IF NOT EXISTS voice_samples_at ON voice_samples(at_unix DESC);
 CREATE INDEX IF NOT EXISTS voice_samples_event ON voice_samples(event_id);
+CREATE INDEX IF NOT EXISTS voice_samples_call_id ON voice_samples(call_id);
 `)
 	if err != nil {
 		return err
@@ -1176,7 +1159,7 @@ func (s *SQLite) FleetPending(ctx context.Context, limit int) ([]Event, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.reports.QueryContext(ctx, `
 SELECT id, received_at, action, risk_score, COALESCE(source_ip, ''), COALESCE(from_num, ''), COALESCE(to_num, ''),
   COALESCE(call_id, ''), COALESCE(user_agent, ''), COALESCE(attest, ''), COALESCE(reasons, ''), COALESCE(raw_sip, ''),
   COALESCE(switch, ''), COALESCE(provider, ''), COALESCE(verstat, ''), COALESCE(signer_spc, ''), COALESCE(signer_name, ''),
@@ -1438,7 +1421,7 @@ func (s *SQLite) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) 
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, at_unix, actor, action, subject, COALESCE(detail, '') FROM audit ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := s.reports.QueryContext(ctx, `SELECT id, at_unix, actor, action, subject, COALESCE(detail, '') FROM audit ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1478,7 +1461,7 @@ func (s *SQLite) Alerts(ctx context.Context, limit int) ([]Alert, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, at_unix, key, severity, title, COALESCE(detail, ''), delivered, COALESCE(error, '') FROM alerts ORDER BY id DESC LIMIT ?`, limit)
+	rows, err := s.reports.QueryContext(ctx, `SELECT id, at_unix, key, severity, title, COALESCE(detail, ''), delivered, COALESCE(error, '') FROM alerts ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

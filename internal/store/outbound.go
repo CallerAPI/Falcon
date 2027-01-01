@@ -173,8 +173,9 @@ func (s *SQLite) EventByCallID(ctx context.Context, callID string) (Event, bool,
 	}
 	ev, err := read()
 	if err == sql.ErrNoRows {
-		s.flush() // the call may still be queued
-		ev, err = read()
+		if err = s.flushFor(ctx); err == nil { // the call may still be queued
+			ev, err = read()
+		}
 	}
 	if err == sql.ErrNoRows {
 		return Event{}, false, nil
@@ -202,8 +203,9 @@ WHERE id = (SELECT id FROM events WHERE call_id = ? ORDER BY id DESC LIMIT 1)`,
 	}
 	n, err := update()
 	if err == nil && n == 0 {
-		s.flush() // the call may still be queued
-		n, err = update()
+		if err = s.flushFor(ctx); err == nil { // the call may still be queued
+			n, err = update()
+		}
 	}
 	if err != nil {
 		return Event{}, err
@@ -211,7 +213,7 @@ WHERE id = (SELECT id FROM events WHERE call_id = ? ORDER BY id DESC LIMIT 1)`,
 	if n == 0 {
 		return Event{}, errors.New("no event with that call id")
 	}
-	row := s.db.QueryRowContext(ctx, selectEvents(false)+` WHERE call_id = ? ORDER BY id DESC LIMIT 1`, callID)
+	row := s.calls.QueryRowContext(ctx, selectEvents(false)+` WHERE call_id = ? ORDER BY id DESC LIMIT 1`, callID)
 	return scanEvent(row)
 }
 

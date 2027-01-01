@@ -156,6 +156,69 @@ func TestMonitorRedirectContinuesADeniedCall(t *testing.T) {
 	}
 }
 
+// slowScreen holds each call until it is told to go on.
+type slowScreen struct{ started, goOn chan struct{} }
+
+func (s slowScreen) Screen(ctx context.Context, _ httpapi.ScreenRequest) (score.Result, error) {
+	s.started <- struct{}{}
+	<-s.goOn
+	return score.Result{Action: score.ActionReject}, ctx.Err()
+}
+
+// Main closes the database when Serve returns. The calls that are being
+// screened then must be done, or they are not stored, and the switch still
+// gets its answer.
+func TestStopWaitsForTheCallsBeingScreened(t *testing.T) {
+	screen := slowScreen{make(chan struct{}), make(chan struct{})}
+	s, err := New(Config{Listen: "127.0.0.1:0", Timeout: time.Minute}, screen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() { _ = s.Serve(ctx); close(served) }()
+	idle, err := net.Dial("tcp", s.TCPAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idle.Close()
+	var callers []net.Conn
+	for _, addr := range []net.Addr{s.UDPAddr(), s.TCPAddr()} {
+		conn, err := net.Dial(addr.Network(), addr.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.Write([]byte(invite(addr.Network()))); err != nil {
+			t.Fatal(err)
+		}
+		<-screen.started
+		callers = append(callers, conn)
+	}
+	stop()
+	select {
+	case <-served:
+		t.Error("Serve returned while two calls were being screened")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(screen.goOn)
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Error("Serve does not return")
+	}
+	for _, conn := range callers {
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		got, buf := "", make([]byte, 8192)
+		for n := 0; err == nil && !strings.Contains(got, "SIP/2.0 603"); got += string(buf[:n]) {
+			n, err = conn.Read(buf)
+		}
+		if err != nil {
+			t.Errorf("%s: %v after %q", conn.LocalAddr().Network(), err, got)
+		}
+	}
+}
+
 func TestUDPRejectAndRedirect(t *testing.T) {
 	s := start(t, Config{})
 

@@ -106,7 +106,7 @@ func Swap(dir, liveDB, profile string) (intel string, err error) {
 	if err != nil {
 		return "", err
 	}
-	if err := db.ReplaceFile(src, liveDB); err != nil {
+	if err := db.ReplaceFile(src); err != nil {
 		_ = db.Close()
 		return "", err
 	}
