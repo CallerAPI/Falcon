@@ -355,7 +355,8 @@ outcomes, every screen sees the calling number's last hour: `caller_fanout` (30 
 answered), `caller_short_calls` (10 answered, at most 12 seconds on
 average), and `caller_hits_honeypots` (calls to trap numbers, below).
 They run on your own switch. A hidden caller ID gets none of these five,
-because `From` does not name the caller.
+because `From` does not name the caller. When a number has 1,000 calls or more in
+the hour, Falcon counts them every 10 seconds or less often, not for each call.
 
 The webhook payload a platform can act on without parsing prose:
 

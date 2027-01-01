@@ -342,6 +342,13 @@ Fixed
   Before, they went through every call of that kind in the database.
 - A flagged call no longer makes Falcon read every call of the last hour to
   count the voice samples it took.
+- One calling number that calls very often no longer slows the screening of the
+  other callers. Before, Falcon counted the last hour of a number again for each
+  of its calls. When one number had many calls, all calls could wait so long that
+  the switch let them through without an answer. Upgrade if a few numbers make
+  many of your calls. When a number has 1,000 calls or more in the hour, Falcon
+  now counts them every 10 seconds or less often. Then `caller_fanout` and the
+  other four signals of that number do not see its newest calls.
 - An alert fires once per hour for each key, also when many calls bring it
   at the same moment or the database is slow. Before, a slow webhook got
   one copy per call.

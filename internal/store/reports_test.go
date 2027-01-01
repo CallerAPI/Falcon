@@ -172,8 +172,8 @@ func TestRecordedFilterDoesNotReadEveryClip(t *testing.T) {
 func TestCallerActivityReadsOnlyTheIndex(t *testing.T) {
 	s, _ := openTest(t)
 	sums, last := activityQueries("from_num")
-	for _, q := range []string{sums, last} {
-		rows, err := s.calls.Query("EXPLAIN QUERY PLAN "+q, "caller", 0)
+	for q, args := range map[string][]any{sums: {"caller", 0, -1}, last: {"caller", 0}} {
+		rows, err := s.calls.Query("EXPLAIN QUERY PLAN "+q, args...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -195,6 +195,97 @@ func TestCallerActivityReadsOnlyTheIndex(t *testing.T) {
 	}
 	if a, err := s.CallerActivity(context.Background(), "nobody", time.Now()); err != nil || a.Calls != 0 {
 		t.Errorf("a caller without calls: %+v, %v", a, err)
+	}
+}
+
+// A number that calls a lot is counted once for all its calls. With a count for
+// each call it takes all connections from the other callers.
+func TestBusyCallerIsCountedOnce(t *testing.T) {
+	s, _ := openTest(t)
+	kept := busyFor
+	t.Cleanup(func() { busyFor = kept })
+	busyFor = time.Hour
+	ctx, hour := context.Background(), time.Now().Add(-time.Hour)
+	add := func(n int) {
+		t.Helper()
+		if _, err := s.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?), old(calls) AS (SELECT COUNT(*) FROM events)
+INSERT INTO events (received_at, received_unix, action, risk_score, from_num, to_num, reasons, customer)
+SELECT '', unixepoch(), 'allow', 0, 'caller', calls + i, '[]', 'acme' FROM n, old`, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(n int) {
+		t.Helper()
+		if a, err := s.CallerActivity(ctx, "caller", hour); err != nil || a.Calls != n || a.DistinctCallees != n || len(a.LastCallees) != 8 {
+			t.Errorf("%+v, %v, want %d calls", a, err, n)
+		}
+	}
+	add(busyCalls - 2)
+	want(busyCalls - 2)
+	add(1)
+	want(busyCalls - 1)
+
+	// A long count does not use the connections that other calls need. A call
+	// waits for it only as long as it has time. The count goes on without it.
+	add(3000)
+	t.Run("long count", func(t *testing.T) {
+		for range s.counts.Stats().MaxOpenConnections {
+			hold(t, s.counts)
+		}
+		first, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		ended := make(chan error, 1)
+		go func() {
+			_, err := s.CallerActivity(first, "caller", hour)
+			ended <- err
+		}()
+		for _, ok := s.busy.Load("caller"); !ok && first.Err() == nil; _, ok = s.busy.Load("caller") {
+			time.Sleep(time.Millisecond)
+		}
+		time.AfterFunc(300*time.Millisecond, cancel)
+		select {
+		case err := <-ended:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("a long count takes a connection of the calls: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("a call without time waits for the count")
+		}
+	})
+	// No call is that new, so only the count of the first call has them.
+	if a, err := s.CallerActivity(ctx, "caller", time.Now().Add(time.Hour)); err != nil || a.Calls != busyCalls+2999 {
+		t.Errorf("the count ends with its call: %+v, %v", a, err)
+	}
+	add(1)
+	want(busyCalls + 2999)
+	if a, err := s.CustomerActivity(ctx, "acme", hour); err != nil || a.Calls != busyCalls+3000 {
+		t.Errorf("customer: %+v, %v", a, err)
+	}
+
+	s.busy.Clear()
+	busyFor = time.Millisecond
+	start := time.Now()
+	want(busyCalls + 3000)
+	// It is counted again after ten times the time of the count.
+	for end := time.Now().Add(10*time.Second + 20*time.Since(start)); ; time.Sleep(time.Millisecond) {
+		if _, ok := s.busy.Load("caller"); !ok {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the number is not counted again")
+		}
+	}
+	add(1)
+	want(busyCalls + 3001)
+
+	// A count that fails is not kept.
+	s.busy.Clear()
+	_ = s.counts.Close()
+	if a, err := s.CallerActivity(ctx, "caller", hour); err == nil {
+		t.Errorf("no error from a closed database: %+v", a)
+	}
+	if _, ok := s.busy.Load("caller"); ok {
+		t.Error("a count that failed is kept")
 	}
 }
 

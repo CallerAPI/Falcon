@@ -31,6 +31,8 @@ type SQLite struct {
 	db *sql.DB
 	// calls is for the short reads that a call waits for.
 	calls *sql.DB
+	// counts is for the counts of callers with many calls, see CallerActivity.
+	counts *sql.DB
 	// reports is for reads over many calls. It is one connection, so
 	// reports use one core at most.
 	reports *sql.DB
@@ -41,6 +43,10 @@ type SQLite struct {
 	// queue itself.
 	flushMu, queueMu sync.Mutex
 	queue            []queued
+
+	// busy has the count of each calling number with many calls, see
+	// CallerActivity.
+	busy sync.Map
 
 	// scrubbed is the time up to which raw SIP is blanked, so that a round
 	// does not read those events again. The first round reads all.
@@ -76,7 +82,7 @@ func (s *SQLite) open(path string) error {
 	for _, r := range []struct {
 		pool  **sql.DB
 		conns int
-	}{{&s.calls, 4}, {&s.reports, 1}} {
+	}{{&s.calls, 4}, {&s.counts, 2}, {&s.reports, 1}} {
 		if *r.pool, err = sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=query_only(1)"); err != nil {
 			s.closeReaders()
 			return errors.Join(err, db.Close())
@@ -1336,7 +1342,7 @@ func (s *SQLite) closeReaders() {
 	if s.stopCheckpoints != nil {
 		s.stopCheckpoints()
 	}
-	for _, pool := range []*sql.DB{s.calls, s.reports} {
+	for _, pool := range []*sql.DB{s.calls, s.counts, s.reports} {
 		if pool != nil {
 			_ = pool.Close()
 		}

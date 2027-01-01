@@ -223,25 +223,68 @@ func (s *SQLite) MarkSampled(ctx context.Context, id int64) error {
 	return err
 }
 
+// A calling number with busyCalls calls or more is counted once for all its
+// calls, and again after busyFor or ten times the time of the count. That time
+// grows with the calls, so with a count for each call one number can take all
+// connections from the others.
+const busyCalls = 1000
+
+var busyFor = 10 * time.Second
+
+// busyCount is one such count. a and err are set when done is closed.
+type busyCount struct {
+	done chan struct{}
+	a    Activity
+	err  error
+}
+
 // CallerActivity summarises one calling number since a time.
 func (s *SQLite) CallerActivity(ctx context.Context, from string, since time.Time) (Activity, error) {
-	return activity(ctx, s.calls, "from_num", from, since)
+	found, ok := s.busy.Load(from)
+	if !ok {
+		a, err := activity(ctx, s.calls, "from_num", from, since, busyCalls)
+		if err != nil || a.Calls < busyCalls {
+			return a, err
+		}
+		c := &busyCount{done: make(chan struct{})}
+		if found, ok = s.busy.LoadOrStore(from, c); !ok {
+			// Other calls wait for this count, so it goes on when this call ends.
+			go func() {
+				defer close(c.done)
+				start := time.Now()
+				c.a, c.err = activity(context.WithoutCancel(ctx), s.counts, "from_num", from, since, -1)
+				if c.err != nil {
+					s.busy.Delete(from)
+				} else {
+					time.AfterFunc(max(busyFor, 10*time.Since(start)), func() { s.busy.Delete(from) })
+				}
+			}()
+		}
+	}
+	c := found.(*busyCount)
+	select {
+	case <-c.done:
+		return c.a, c.err
+	case <-ctx.Done():
+		return Activity{}, ctx.Err()
+	}
 }
 
 // CustomerActivity summarises one customer since a time.
 func (s *SQLite) CustomerActivity(ctx context.Context, customer string, since time.Time) (Activity, error) {
-	return activity(ctx, s.reports, "customer", customer, since)
+	return activity(ctx, s.reports, "customer", customer, since, -1)
 }
 
-func activity(ctx context.Context, db *sql.DB, col, val string, since time.Time) (Activity, error) {
+// activity stops at limit calls, and then it has no LastCallees. -1 is no limit.
+func activity(ctx context.Context, db *sql.DB, col, val string, since time.Time, limit int) (Activity, error) {
 	var a Activity
 	if val == "" {
 		return a, nil
 	}
 	sums, last := activityQueries(col)
-	err := db.QueryRowContext(ctx, sums, val, since.Unix()).Scan(
+	err := db.QueryRowContext(ctx, sums, val, since.Unix(), limit).Scan(
 		&a.Calls, &a.DistinctCallees, &a.DistinctCallers, &a.Completed, &a.Answered, &a.TalkSeconds, &a.Rejects, &a.HoneypotHits)
-	if err != nil {
+	if err != nil || a.Calls == limit {
 		return a, err
 	}
 	rows, err := db.QueryContext(ctx, last, val, since.Unix())
@@ -266,7 +309,7 @@ func activityQueries(col string) (sums, last string) {
 SELECT COUNT(*), COUNT(DISTINCT NULLIF(to_num, '')), COUNT(DISTINCT from_num),
   COUNT(answered), COALESCE(SUM(answered), 0), COALESCE(SUM(CASE WHEN answered = 1 THEN duration_s ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN action = 'reject' THEN 1 ELSE 0 END), 0), COALESCE(SUM(honeypot), 0)
-FROM events WHERE ` + col + ` = ? AND received_unix >= ?`,
+FROM (SELECT to_num, from_num, answered, duration_s, action, honeypot FROM events WHERE ` + col + ` = ? AND received_unix >= ? LIMIT ?)`,
 		`SELECT to_num FROM (SELECT id, to_num FROM events WHERE ` + col + ` = ? AND received_unix >= ? ORDER BY id DESC LIMIT 8) ORDER BY id ASC`
 }
 
