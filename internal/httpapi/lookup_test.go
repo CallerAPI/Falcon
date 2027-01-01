@@ -18,9 +18,9 @@ import (
 // that Falcon added. Other lengths go as digits, so that it can still read
 // +44 (0)20.
 func TestLiveLookupAsksForTheNumberAsSent(t *testing.T) {
-	var asked string
+	asked := make(chan string, 9)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked = r.URL.EscapedPath()
+		asked <- r.URL.EscapedPath()
 		_, _ = w.Write([]byte(`{"data":{}}`))
 	}))
 	defer api.Close()
@@ -41,10 +41,12 @@ func TestLiveLookupAsksForTheNumberAsSent(t *testing.T) {
 		"sip:+44 (0)20 7946 0100@ex": "4402079460100",
 		"sip:+1001@ex":               "1001",
 	} {
-		asked = ""
 		screen(t, srv, "198.51.100.20", strings.Replace(cleanInvite("x", "ua"), "sip:x@ex", from, 1))
-		if asked != "/api/lookup/"+want {
-			t.Errorf("From <%s> asked %q, want /api/lookup/%s", from, asked, want)
+		if n := len(asked); n != 1 {
+			t.Fatalf("From <%s> sent %d lookups, want 1", from, n) // each one costs a credit
+		}
+		if got := <-asked; got != "/api/lookup/"+want {
+			t.Errorf("From <%s> asked %q, want /api/lookup/%s", from, got, want)
 		}
 	}
 }
@@ -52,15 +54,17 @@ func TestLiveLookupAsksForTheNumberAsSent(t *testing.T) {
 // Ten digits get their 1 only from a valid signature. Any caller can write the
 // other headers. The switch gets the name with the number that was asked for.
 func TestCallerAPIIsAskedForTheSignedNumber(t *testing.T) {
-	var lookup string
-	var verify struct{ From, To string }
+	type call struct{ From, To string }
+	lookups, verifies := make(chan string, 9), make(chan call, 9)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			lookup = strings.TrimPrefix(r.URL.Path, "/api/lookup/")
+			lookups <- strings.TrimPrefix(r.URL.Path, "/api/lookup/")
 			_, _ = w.Write([]byte(`{"data":{}}`))
 			return
 		}
+		var verify call
 		_ = json.NewDecoder(r.Body).Decode(&verify)
+		verifies <- verify
 		_, _ = w.Write([]byte(`{"data":{"verdict":"unverified","action":"allow","identity":{"name":"Example Bank"}}}`))
 	}))
 	defer api.Close()
@@ -86,6 +90,10 @@ func TestCallerAPIIsAskedForTheSignedNumber(t *testing.T) {
 	} {
 		raw := strings.Replace(cleanInvite(tc.from, "ua"), "Max-Forwards:", tc.headers+"Max-Forwards:", 1)
 		res := screen(t, srv, "198.51.100.20", strings.ReplaceAll(raw, calledFull, tc.to))
+		if len(lookups) != 1 || len(verifies) != 1 {
+			t.Fatalf("%s: %d lookups and %d verifies, want one of each", tc.name, len(lookups), len(verifies))
+		}
+		lookup, verify := <-lookups, <-verifies
 		if verify.From != tc.wantFrom || verify.To != tc.wantTo || strings.TrimPrefix(lookup, "+") != strings.TrimPrefix(tc.wantFrom, "+") {
 			t.Errorf("%s: verify %+v, lookup %s, want %s to %s", tc.name, verify, lookup, tc.wantFrom, tc.wantTo)
 		}

@@ -565,12 +565,11 @@ func TestPageTurnsARuleButtonOnAgainAfterAnError(t *testing.T) {
 // A proxy can answer for CallerAPI with a page of its own and a 200. Falcon
 // does not pass it on, and logs no change that CallerAPI never got.
 func TestNumberCheckTakesOnlyAnAnswerOfCallerAPI(t *testing.T) {
-	page := ""
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, page) }))
-	defer api.Close()
 	srv, db := newTestServer(t)
-	srv.NumberCheck = numbercheck.New(api.URL, "key-1")
-	for _, page = range []string{"<html>Please log in</html>", `[]`, `null`, ``} {
+	for _, page := range []string{"<html>Please log in</html>", `[]`, `null`, ``} {
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, page) }))
+		defer api.Close()
+		srv.NumberCheck = numbercheck.New(api.URL, "key-1")
 		for _, c := range [][3]string{
 			{http.MethodGet, "view"},
 			{http.MethodPost, "import", "+13125550100"},

@@ -548,6 +548,7 @@
     live(msg) {
       if (msg.type || !msg.id || !this.matches(msg)) return;
       const box = $("#callRows");
+      if ($('[data-id="' + msg.id + '"]', box)) return; // the list was faster than the stream
       if ($(".empty", box)) box.innerHTML = "";
       box.insertAdjacentHTML("afterbegin", this.row(msg, true));
       box.__html = null;
@@ -559,6 +560,7 @@
   const Drawer = {
     async open(id) {
       this.id = id;
+      this.ev = null;
       $("#drawer").hidden = false;
       $("#scrim").hidden = false;
       setText($("#drawerKicker"), "Call");
@@ -577,7 +579,8 @@
       if (!id || (this.audio && !this.audio.paused)) return;
       try {
         const ev = await get("/v1/events/" + id);
-        if (this.id === id) this.render(ev);
+        // Drawing a call again takes its recording back to the start.
+        if (this.id === id && JSON.stringify(ev) !== JSON.stringify(this.ev)) this.render(ev);
       } catch (e) { /* keep what is on screen */ }
     },
     close() {
@@ -859,7 +862,7 @@
         return '<p class="muted small" style="margin:0">False answer supervision per vendor on bridged calls. ' + (fasMode === "enforce" ? "Falcon holds each answer until a person speaks." : fasMode === "off" ? "The FAS guard is off." : "Falcon watches. It does not hold answers yet.") + "</p>" +
           this.table([["Vendor"], ["Bridged", 1], ["Answered", 1], ["False answers", 1], ["Kinds"], ["Billed falsely", 1], ["Avg ring", 1]], rows, "<strong>No bridged calls</strong>Turn on the call bridge to hear vendor answers.") +
           '<div class="card"><div class="card-head"><h2>Vendor routes</h2><span class="hint">The switch adds a tech prefix, Falcon names the vendor</span></div>' +
-          '<form id="routeForm" class="form-row" style="grid-template-columns:110px 1.2fr 1.2fr 140px 120px auto">' +
+          '<form id="routeForm" class="form-row long" style="grid-template-columns:110px repeat(2, minmax(0,1.2fr)) 140px 120px auto">' +
           '<label class="field">Prefix<input name="prefix" type="text" placeholder="9901" required></label><label class="field">Vendor name<input name="label" type="text" placeholder="Vendor X" required></label>' +
           '<label class="field">Send to (empty: back to the switch)<input name="target" type="text" placeholder="203.0.113.7:5060"></label>' +
           '<label class="field">Carry<select name="carry"><option value="all">Every call</option><option value="suspicious">Suspicious calls</option></select></label>' +
@@ -927,7 +930,7 @@
       const zone = s.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       box.hidden = false;
       box.innerHTML = '<div class="card-head"><h2>Recheck schedule</h2><span class="hint">' + esc(state) + "</span></div>" +
-        '<form id="ncSchedForm" class="form-row" style="grid-template-columns:110px 140px repeat(2, 120px) minmax(0,1fr) auto">' +
+        '<form id="ncSchedForm" class="form-row long" style="grid-template-columns:110px 140px repeat(2, 120px) minmax(0,1fr) auto">' +
         '<label class="field">Recheck<select name="enabled"><option value="true">On</option><option value="false">Off</option></select></label>' +
         '<label class="field">Every<select name="interval_minutes"><option value="15">15 minutes</option><option value="60">Hour</option><option value="360">6 hours</option><option value="1440">Day</option></select></label>' +
         '<label class="field">From<input name="start" type="time" value="' + esc(s.start || "09:00") + '"></label>' +
@@ -996,7 +999,7 @@
     mount(root) {
       root.innerHTML =
         '<div class="card"><div class="card-head"><h2>Add a rule</h2><span class="hint">Applies to the next call</span></div>' +
-        '<form id="ruleForm" class="form-row" style="grid-template-columns:150px 160px minmax(0,1.4fr) minmax(0,1fr) 130px auto">' +
+        '<form id="ruleForm" class="form-row long" style="grid-template-columns:150px 160px minmax(0,1.4fr) minmax(0,1fr) 130px auto">' +
         '<label class="field">Do<select name="kind"><option value="deny">Block</option><option value="allow">Always allow</option><option value="honeypot">Honeypot</option></select></label>' +
         '<label class="field">Match<select name="subject"><option value="number">Number</option><option value="ip">Address or range</option><option value="spc">Signer (SPC)</option></select></label>' +
         '<label class="field">Value<input name="value" type="text" placeholder="+14155550100, 203.0.113.0/24, or 1234" required></label>' +
@@ -1166,7 +1169,7 @@
         '<form id="threshForm" class="form-row" style="grid-template-columns:repeat(3, 110px) auto"><label class="field">Flag at<input name="flag_score" type="number" min="0" max="101" value="' + e.flag_score + '"></label><label class="field">Hold at<input name="challenge_score" type="number" min="0" max="101" value="' + e.challenge_score + '"></label><label class="field">Block at<input name="reject_score" type="number" min="0" max="101" value="' + e.reject_score + '"></label><button class="btn" type="submit">Save levels</button></form></div></div>' +
         '<div class="set"><div><h3>Call bridge and recording</h3><p>' + (bridge ? (e.bridge_carry === "all" ? "Falcon carries every call that is not a hard block, like a PBX. It hears and records every call and every answer." : "Falcon carries suspicious calls back to your switch, records both sides, and hears false answers.") : "Off. Set FALCON_SIP_LISTEN and FALCON_SIP_MODE=bridge, then add Falcon to your switch as a carrier and as a customer.") + "</p></div><div class=\"ctl\">" +
         (bridge ? '<span class="tag good">On: ' + fmtN(sip.active_calls || 0) + " calls up, room for " + fmtN(sip.capacity || 0) + "</span>" : '<span class="tag">Off</span>') +
-        '<form id="bridgeForm" class="form-row" style="grid-template-columns:repeat(4, 150px) auto"><label class="field">Carry<select name="bridge_carry"><option value="suspicious"' + (e.bridge_carry === "all" ? "" : " selected") + '>Suspicious calls</option><option value="all"' + (e.bridge_carry === "all" ? " selected" : "") + '>Every call</option></select></label><label class="field">Keep recordings (days)<input name="recording_retention_days" type="number" min="0" max="3650" value="' + e.recording_retention_days + '"></label>' +
+        '<form id="bridgeForm" class="form-row long" style="grid-template-columns:150px repeat(3, minmax(0,150px)) auto"><label class="field">Carry<select name="bridge_carry"><option value="suspicious"' + (e.bridge_carry === "all" ? "" : " selected") + '>Suspicious calls</option><option value="all"' + (e.bridge_carry === "all" ? " selected" : "") + '>Every call</option></select></label><label class="field">Keep recordings (days)<input name="recording_retention_days" type="number" min="0" max="3650" value="' + e.recording_retention_days + '"></label>' +
         '<label class="field">Hear 1 in N fan-out calls<input name="bridge_fanout_every" type="number" min="0" value="' + e.bridge_fanout_every + '"></label><label class="field">Hear 1 in N clean calls<input name="bridge_clean_every" type="number" min="0" value="' + e.bridge_clean_every + '"></label><button class="btn" type="submit">Save</button></form>' +
         '<p class="muted small" style="margin:0">Every call puts Falcon in the audio of all calls, up to the bridge capacity. Past it, calls get 503 and your switch moves on. 0 turns sampling off.</p></div></div>' +
         '<div class="set"><div><h3>FAS guard</h3><p>Hears ringback, busy, intercepts, and silence after a vendor answers a bridged call. Watch records it and alerts. Hold keeps the answer back until a person speaks, so your customer is not billed for a false answer and the switch can route again.</p></div><div class="ctl">' +
@@ -1362,5 +1365,6 @@
     if (!e.persisted) return;
     startLive();
     if (state.view.onLive) state.view.rangeChanged(); // load the calls it missed
+    Drawer.refresh(); // and the transcript
   });
 })();

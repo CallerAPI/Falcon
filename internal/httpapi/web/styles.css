@@ -354,7 +354,13 @@ pre { margin: 12px 0 0; white-space: pre-wrap; word-break: break-word; backgroun
   .calls .row-item > :nth-child(1), .calls .row-head > :nth-child(1), .calls .row-item > :nth-child(4), .calls .row-head > :nth-child(4) { display: none; }
   .kv { grid-template-columns: minmax(0, 1fr); }
 }
+/* The columns of a form stand in its style attribute. */
+@media (min-width: 768px) and (max-width: 1180px) {
+  /* One line beside the menu is too short for these, so they take two. */
+  .form-row.long { width: 100%; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)) !important; }
+}
 @media (max-width: 767px) {
-  /* The columns of a form stand in its style attribute. */
   .form-row { grid-template-columns: minmax(0, 1fr) !important; }
+  .ctl .seg { flex-wrap: wrap; }
+  input[type="file"] { max-width: 100%; }
 }

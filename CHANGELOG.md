@@ -218,6 +218,13 @@ Fixed
 - The dashboard fits on a phone held upright. Before, Threats, Rules and Settings
   were wider than the screen, a message such as the answer to an import was
   mostly outside it, and some buttons, such as Save levels, could not be reached.
+- The long forms in Settings, Threats and Rules fit on a tablet, a small laptop
+  and a phone held sideways. Before, Save of the call bridge and Add route could
+  be out of reach, and the value of a new rule had almost no width.
+- An opened call shows a transcript that got ready while you were on another
+  page. Before, you had to open the call again to see it.
+- A call stands once in the list of calls. Before, it could stand there twice
+  when the live stream was slower than the list.
 - Number check: every import costs 1 credit per number, also for a number that
   you imported before. The page said that only new numbers cost a credit. Now
   it says the same as the README. The price did not change.
