@@ -242,6 +242,17 @@ Fixed
   calls that you want to keep longer than `FALCON_RETENTION_DAYS`. Falcon now
   stops at the start when it can not read the saved settings, as it does for the
   rules.
+- A save in Settings is no longer undone by a call that read the values at the
+  same moment. Before, the old mode could come back for 5 seconds, or longer
+  while calls had no time to read. Of two saves at the same moment one could be
+  lost for good. Now both stay, and a save that fails changes nothing.
+- A failed read no longer puts the start values in place of your alert settings.
+  Before, the next save could then delete the webhook address. Now the page shows
+  the error. An alert that is not sent for this reason says so.
+- A call that has no time to read your customers right after you edit them finds
+  the new list. Before, it found none, so a caller ID that the customer does not
+  own could pass.
+- The start log names monitor mode also when you saved it in Settings.
 - The call bridge stores a hangup of the caller as ended by the caller,
   also when it reads the BYE before the ACK. Before, such a call could be
   stored as ended by Falcon. The far end now gets one BYE for it, not two,

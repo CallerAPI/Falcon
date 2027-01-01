@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/callerapi/falcon/internal/config"
@@ -91,10 +92,14 @@ func (s *Server) Settings(ctx context.Context) Settings {
 		return *last
 	}
 	out, err := s.loadSettings(ctx)
-	if err == nil {
-		s.keepSettings(out)
-	} else if last != nil {
-		return *last
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	// After a save in the meantime, out can hold the values from before it.
+	if err == nil && s.settings == last {
+		s.settings, s.settingsAt = &out, time.Now()
+	}
+	if s.settings != nil {
+		return *s.settings
 	}
 	return out
 }
@@ -287,6 +292,10 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 			return
 		}
+		// One save at a time. It writes all values, also those it only read.
+		s.saveMu.Lock()
+		unlock := sync.OnceFunc(s.saveMu.Unlock)
+		defer unlock()
 		cur, err := s.loadSettings(r.Context())
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -297,23 +306,22 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
 			return
 		}
-		pairs := map[string]string{
+		err = s.Store.KVSetAll(r.Context(), map[string]string{
 			kvMode: cur.Mode, kvFASMode: cur.FASMode, kvFCCMode: cur.FCCMode,
 			kvRetention: strconv.Itoa(cur.RetentionDays), kvRawRetention: strconv.Itoa(cur.RawSIPRetentionDays),
 			kvRecRetention: strconv.Itoa(cur.RecordingRetentionDays),
 			kvFanoutEvery:  strconv.Itoa(cur.BridgeFanoutEvery), kvCleanEvery: strconv.Itoa(cur.BridgeCleanEvery), kvBridgeCarry: cur.BridgeCarry,
 			kvFlagScore: strconv.Itoa(cur.FlagScore), kvChallenge: strconv.Itoa(cur.ChallengeScore), kvRejectScore: strconv.Itoa(cur.RejectScore),
-		}
-		for k, v := range pairs {
-			if err := s.Store.KVSet(r.Context(), k, v); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-				return
-			}
+		})
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
 		}
 		s.keepSettings(cur)
 		if s.Engine != nil {
 			s.Engine.SetThresholds(score.Thresholds{Flag: cur.FlagScore, Challenge: cur.ChallengeScore, Reject: cur.RejectScore})
 		}
+		unlock() // the FCC autopilot can wait for a webhook
 		if b, err := json.Marshal(cur); err == nil {
 			s.audit(r, "settings", "runtime", string(b))
 		}

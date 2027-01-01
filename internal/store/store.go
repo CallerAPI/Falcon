@@ -242,6 +242,7 @@ type Store interface {
 	FleetActivity(ctx context.Context, since time.Time, excludePeer string, limit int) (map[string]Activity, error)
 	KVGet(ctx context.Context, key string) (string, error)
 	KVSet(ctx context.Context, key, value string) error
+	KVSetAll(ctx context.Context, values map[string]string) error
 	Audit(ctx context.Context, e AuditEntry) error
 	AuditLog(ctx context.Context, limit int) ([]AuditEntry, error)
 	AddAlert(ctx context.Context, a Alert) (int64, error)

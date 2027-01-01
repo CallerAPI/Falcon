@@ -43,7 +43,7 @@ func Defaults() Thresholds {
 // Sources are what the watcher reads. Kept as functions so tests can stub.
 type Sources struct {
 	Store      store.Store
-	Thresholds func(context.Context) Thresholds
+	Thresholds func(context.Context) (Thresholds, error)
 	TrustAge   func() (time.Duration, bool)
 	Version    string
 	InstallID  string
@@ -100,7 +100,11 @@ func (w *Watcher) Tick(ctx context.Context) {
 
 // Evaluate returns what would fire now, without firing.
 func (w *Watcher) Evaluate(ctx context.Context) []Fired {
-	th := w.Thresholds(ctx)
+	th, err := w.Thresholds(ctx)
+	if err != nil {
+		log.Printf("falcon alerts: settings: %v", err)
+		return nil
+	}
 	now := w.now()
 	window := w.Window
 	if window <= 0 {
@@ -214,14 +218,14 @@ func (w *Watcher) fire(ctx context.Context, f Fired) {
 			a.Detail += "\n" + string(b)
 		}
 	}
-	th := w.Thresholds(ctx)
-	if th.WebhookURL != "" {
-		if err := w.Deliver(ctx, th.WebhookURL, f); err != nil {
-			a.Error = err.Error()
-			log.Printf("falcon alert %s: webhook: %v", f.Key, err)
-		} else {
-			a.Delivered = true
-		}
+	th, err := w.Thresholds(ctx)
+	if err == nil && th.WebhookURL != "" {
+		err = w.Deliver(ctx, th.WebhookURL, f)
+		a.Delivered = err == nil
+	}
+	if err != nil {
+		a.Error = err.Error()
+		log.Printf("falcon alert %s: webhook: %v", f.Key, err)
 	}
 	if _, err := w.Store.AddAlert(ctx, a); err != nil {
 		log.Printf("falcon alert store: %v", err)

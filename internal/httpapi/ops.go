@@ -61,15 +61,16 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 // AlertThresholds returns the effective alert settings.
-func (s *Server) AlertThresholds(ctx context.Context) alerts.Thresholds {
+func (s *Server) AlertThresholds(ctx context.Context) (alerts.Thresholds, error) {
 	th := alerts.Defaults()
 	if s.Store == nil {
-		return th
+		return th, nil
 	}
-	if v, _ := s.Store.KVGet(ctx, kvAlertSettings); v != "" {
+	v, err := s.Store.KVGet(ctx, kvAlertSettings)
+	if v != "" {
 		_ = json.Unmarshal([]byte(v), &th)
 	}
-	return th
+	return th, err
 }
 
 func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
@@ -79,15 +80,24 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": list, "settings": s.AlertThresholds(r.Context()), "defaults": alerts.Defaults()})
+	th, err := s.AlertThresholds(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": list, "settings": th, "defaults": alerts.Defaults()})
 }
 
 func (s *Server) handleAlertSettings(w http.ResponseWriter, r *http.Request) {
+	th, err := s.AlertThresholds(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"settings": s.AlertThresholds(r.Context()), "defaults": alerts.Defaults()})
+		writeJSON(w, http.StatusOK, map[string]any{"settings": th, "defaults": alerts.Defaults()})
 	case http.MethodPut, http.MethodPost:
-		th := s.AlertThresholds(r.Context())
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&th); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 			return
@@ -133,7 +143,11 @@ func (s *Server) handleAlertTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	th := s.AlertThresholds(r.Context())
+	th, err := s.AlertThresholds(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	if th.WebhookURL == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no alert_webhook_url set"})
 		return
@@ -144,7 +158,7 @@ func (s *Server) handleAlertTest(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	err := s.Alerts.Deliver(ctx, th.WebhookURL, alerts.Fired{Key: "test", Severity: "info", Title: "Falcon test alert", Detail: "Sent from the System view. If you can read this, alerts reach you."})
+	err = s.Alerts.Deliver(ctx, th.WebhookURL, alerts.Fired{Key: "test", Severity: "info", Title: "Falcon test alert", Detail: "Sent from the System view. If you can read this, alerts reach you."})
 	s.audit(r, "alerts.test", "alerts", "")
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})

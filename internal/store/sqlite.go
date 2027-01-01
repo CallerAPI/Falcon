@@ -1334,6 +1334,16 @@ func (s *SQLite) KVSet(ctx context.Context, key, value string) error {
 	return err
 }
 
+// KVSetAll saves all the values, or none of them when it fails.
+func (s *SQLite) KVSetAll(ctx context.Context, values map[string]string) error {
+	b, err := json.Marshal(values)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO kv(k, v) SELECT key, value FROM json_each(?) WHERE true ON CONFLICT(k) DO UPDATE SET v = excluded.v`, string(b))
+	return err
+}
+
 func (s *SQLite) Close() error {
 	s.flush()
 	s.closeReaders()

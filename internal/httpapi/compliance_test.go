@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/callerapi/falcon/internal/alerts"
 	"github.com/callerapi/falcon/internal/compliance"
 	"github.com/callerapi/falcon/internal/config"
+	"github.com/callerapi/falcon/internal/store"
 )
 
 func fccList() compliance.List {
@@ -17,6 +19,33 @@ func fccList() compliance.List {
 		{RMD: "RMD0000001", Name: "Northwind Voice LLC", Listed: true},
 		{RMD: "RMD0000002", Name: "Graystone Gateway LLC", Order: compliance.OrderBlock, OrderDoc: "DA-26-1073", OrderDate: "2026-10-05"},
 	}}
+}
+
+// The autopilot runs after a save and waits for the webhook of its alert. The
+// next save, such as a switch to monitor mode, does not.
+func TestASaveDoesNotWaitForTheAlertOfTheLastOne(t *testing.T) {
+	srv, db := newTestServer(t)
+	if _, err := db.PutUpstream(t.Context(), store.Upstream{Name: "Graystone", RMD: "RMD0000002"}); err != nil {
+		t.Fatal(err)
+	}
+	next := make(chan struct{})
+	srv.Compliance = &compliance.Autopilot{Store: db, Mode: srv.FCCMode, Alert: func(context.Context, alerts.Fired) {
+		go func() {
+			defer close(next)
+			do(t, srv, http.MethodPut, "/v1/settings", map[string]string{"mode": "monitor"})
+		}()
+		select {
+		case <-next:
+		case <-time.After(5 * time.Second):
+			t.Error("the next save waits for the alert")
+		}
+	}}
+	srv.Compliance.Apply(fccList())
+	do(t, srv, http.MethodPut, "/v1/settings", map[string]string{"fcc_mode": "enforce"})
+	<-next
+	if got := srv.Settings(t.Context()); got.Mode != "monitor" || got.FCCMode != "enforce" {
+		t.Errorf("mode %s, fcc_mode %s", got.Mode, got.FCCMode)
+	}
 }
 
 // The whole loop: register an upstream under a block order, see the item on

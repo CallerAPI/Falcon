@@ -98,6 +98,8 @@ type Server struct {
 	settingsMu sync.Mutex
 	settings   *Settings
 	settingsAt time.Time
+	// saveMu is held while a save reads and writes. No call waits for it.
+	saveMu sync.Mutex
 
 	customersMu sync.Mutex
 	customers   []store.Customer

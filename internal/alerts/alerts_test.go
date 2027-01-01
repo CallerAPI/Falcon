@@ -3,6 +3,7 @@ package alerts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -55,7 +56,7 @@ func TestAlertsFireOnceWithinCooldownAndDeliver(t *testing.T) {
 	th.WebhookURL = hook.URL
 	w := &Watcher{Sources: Sources{
 		Store:      db,
-		Thresholds: func(context.Context) Thresholds { return th },
+		Thresholds: func(context.Context) (Thresholds, error) { return th, nil },
 		TrustAge:   func() (time.Duration, bool) { return 30 * time.Hour, true },
 		Version:    "test",
 	}}
@@ -117,7 +118,7 @@ func TestOneAlertAnHourForManyCalls(t *testing.T) {
 	now := time.Now().UTC()
 	watch := func(s store.Store) *Watcher {
 		return &Watcher{
-			Sources: Sources{Store: s, Thresholds: func(context.Context) Thresholds { return Thresholds{WebhookURL: hook.URL} }},
+			Sources: Sources{Store: s, Thresholds: func(context.Context) (Thresholds, error) { return Thresholds{WebhookURL: hook.URL}, nil }},
 			Now:     func() time.Time { return now },
 		}
 	}
@@ -171,7 +172,7 @@ func TestNoSecondAlertWhenTheStoreFailsAfterARestart(t *testing.T) {
 	now := time.Now().UTC()
 	watch := func(s store.Store) *Watcher {
 		return &Watcher{
-			Sources: Sources{Store: s, Thresholds: func(context.Context) Thresholds { return Thresholds{WebhookURL: hook.URL} }},
+			Sources: Sources{Store: s, Thresholds: func(context.Context) (Thresholds, error) { return Thresholds{WebhookURL: hook.URL}, nil }},
 			Now:     func() time.Time { return now },
 		}
 	}
@@ -227,7 +228,7 @@ func TestCustomerRejectAlert(t *testing.T) {
 	add("edge", "outbound", score.ActionAllow, 35)
 	th := Defaults()
 	th.RejectPct = 0
-	w := &Watcher{Sources: Sources{Store: db, Thresholds: func(context.Context) Thresholds { return th }}}
+	w := &Watcher{Sources: Sources{Store: db, Thresholds: func(context.Context) (Thresholds, error) { return th, nil }}}
 	fired := w.Evaluate(context.Background())
 	if len(fired) != 2 || fired[0].Key != "customer_reject:bad" || fired[1].Key != "customer_reject:edge" {
 		t.Fatalf("fired %+v", fired)
@@ -238,11 +239,38 @@ func TestCustomerRejectAlert(t *testing.T) {
 	}
 }
 
+// The start values must not page for a rule that the operator turned off, and
+// an alert whose webhook can not be read says so.
+func TestNoStartValuesWhenTheSettingsCanNotBeRead(t *testing.T) {
+	db, err := store.OpenSQLite(t.TempDir() + "/e.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seed(t, db, 60, score.ActionReject, "8080", "TN-Validation-Failed")
+	w := &Watcher{Sources: Sources{Store: db, Thresholds: func(context.Context) (Thresholds, error) { return Defaults(), errors.New("no time left") }}}
+	if fired := w.Evaluate(t.Context()); len(fired) != 0 {
+		t.Errorf("fired %+v", fired)
+	}
+	w.FireNow(t.Context(), Fired{Key: "spoof:acme"})
+	w.Thresholds = func(context.Context) (Thresholds, error) { return Thresholds{WebhookURL: "http://127.0.0.1:1"}, nil }
+	w.FireNow(t.Context(), Fired{Key: "spoof:other"})
+	list, err := db.Alerts(t.Context(), 10)
+	if err != nil || len(list) != 2 || list[1].Error != "no time left" {
+		t.Fatalf("stored %+v, %v", list, err)
+	}
+	for _, a := range list {
+		if a.Delivered || a.Error == "" {
+			t.Errorf("%s was not sent, stored as %+v", a.Key, a)
+		}
+	}
+}
+
 func TestAlertsRespectMinCalls(t *testing.T) {
 	db, _ := store.OpenSQLite(t.TempDir() + "/b.db")
 	defer db.Close()
 	seed(t, db, 10, score.ActionReject, "8080", "TN-Validation-Failed")
-	w := &Watcher{Sources: Sources{Store: db, Thresholds: func(context.Context) Thresholds { return Defaults() }}}
+	w := &Watcher{Sources: Sources{Store: db, Thresholds: func(context.Context) (Thresholds, error) { return Defaults(), nil }}}
 	if fired := w.Evaluate(context.Background()); len(fired) != 0 {
 		t.Fatalf("fired below min calls: %+v", fired)
 	}

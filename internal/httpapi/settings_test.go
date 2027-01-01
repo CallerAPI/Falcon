@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -211,5 +213,91 @@ func TestSavedSettingsStayWhenTheyCanNotBeRead(t *testing.T) {
 	}
 	if got := srv.Mode(ctx); got != "enforce" {
 		t.Errorf("a new saved mode is not read, still %s", got)
+	}
+}
+
+// duringRead runs f once, right after the first saved value was read.
+type duringRead struct {
+	store.Store
+	f func()
+}
+
+func (s *duringRead) KVGet(ctx context.Context, key string) (string, error) {
+	v, err := s.Store.KVGet(ctx, key)
+	if f := s.f; f != nil {
+		s.f = nil
+		f()
+	}
+	return v, err
+}
+
+func TestAReadDuringASaveDoesNotUndoIt(t *testing.T) {
+	srv, db := newTestServer(t)
+	save := func(body map[string]any) {
+		if w := do(t, srv, http.MethodPut, "/v1/settings", body); w.Code != http.StatusOK {
+			t.Errorf("save %v: %d %s", body, w.Code, w.Body)
+		}
+	}
+	save(map[string]any{"mode": "enforce"})
+
+	srv.settingsAt = time.Time{}
+	srv.Store = &duringRead{db, func() { save(map[string]any{"mode": "monitor"}) }}
+	if got := srv.Mode(t.Context()); got != "monitor" {
+		t.Errorf("the call that read during the save has mode %s", got)
+	}
+	if got := srv.Mode(t.Context()); got != "monitor" {
+		t.Errorf("the call after it has mode %s", got)
+	}
+
+	// A save reads too. It must not write back what another one just changed.
+	done := make(chan struct{})
+	srv.Store = &duringRead{db, func() {
+		go func() {
+			defer close(done)
+			save(map[string]any{"mode": "enforce"})
+		}()
+		select {
+		case <-done:
+		case <-time.After(200 * time.Millisecond):
+		}
+	}}
+	save(map[string]any{"retention_days": 90})
+	<-done
+	srv.settingsAt = time.Time{}
+	if got := srv.Settings(t.Context()); got.Mode != "enforce" || got.RetentionDays != 90 {
+		t.Errorf("after two saves at once: mode %s, %d days", got.Mode, got.RetentionDays)
+	}
+}
+
+func TestASaveThatFailsChangesNothing(t *testing.T) {
+	srv, _ := newTestServer(t)
+	path := filepath.Join(t.TempDir(), "full.db")
+	db, err := store.OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv.Store = db
+	before := srv.Settings(t.Context())
+
+	raw, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`CREATE TRIGGER full BEFORE INSERT ON kv WHEN (SELECT COUNT(*) FROM kv) = 6 BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	w := do(t, srv, http.MethodPut, "/v1/settings", Settings{
+		Mode: "monitor", FASMode: "enforce", FCCMode: "enforce", BridgeCarry: "all",
+		RetentionDays: 365, RawSIPRetentionDays: 9, RecordingRetentionDays: 11,
+		BridgeFanoutEvery: 3, BridgeCleanEvery: 4, FlagScore: 41, ChallengeScore: 61, RejectScore: 95,
+	})
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("a save on a full disk: %d %s", w.Code, w.Body)
+	}
+	srv.settingsAt = time.Time{}
+	if got := srv.Settings(t.Context()); got != before {
+		t.Errorf("half of the save is in force: %+v", got)
 	}
 }

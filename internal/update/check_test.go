@@ -42,7 +42,7 @@ func TestReleaseCheckAlertsOnceAndIgnoresDev(t *testing.T) {
 	defer db.Close()
 	watcher := &alerts.Watcher{Sources: alerts.Sources{
 		Store:      db,
-		Thresholds: func(context.Context) alerts.Thresholds { return alerts.Thresholds{} },
+		Thresholds: func(context.Context) (alerts.Thresholds, error) { return alerts.Thresholds{}, nil },
 	}}
 	var seen Status
 	c := &Checker{

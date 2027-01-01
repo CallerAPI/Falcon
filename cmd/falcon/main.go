@@ -280,7 +280,7 @@ func main() {
 		go api.Compliance.Run(ctx)
 		log.Printf("falcon fcc: autopilot in %s mode, list from %s", api.FCCMode(ctx), api.Compliance.SourceName)
 	}
-	if cfg.Mode == config.ModeMonitor {
+	if api.Mode(ctx) == config.ModeMonitor {
 		log.Printf("falcon mode: monitor. Decisions are recorded. The switch is told to continue.")
 	}
 	if cfg.FleetURL != "" {

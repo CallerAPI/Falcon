@@ -577,6 +577,53 @@ func mustParties(t *testing.T, db *store.SQLite) []store.Party {
 	return parties
 }
 
+// noCustomers can not read the customers.
+type noCustomers struct{ store.Store }
+
+func (noCustomers) Customers(context.Context) ([]store.Customer, error) {
+	return nil, errors.New("no time left")
+}
+
+func TestACallWithoutTimeRightAfterAnEditOfTheCustomers(t *testing.T) {
+	srv, db := newTestServer(t)
+	ctx := t.Context()
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	save := func(dids ...string) {
+		t.Helper()
+		if w := do(t, srv, http.MethodPut, "/v1/customers", map[string]any{"id": "acme", "dids": dids}); w.Code != http.StatusOK {
+			t.Fatalf("save: %d %s", w.Code, w.Body)
+		}
+	}
+	owns := func(ctx context.Context, did string) bool {
+		c, _ := srv.customer(ctx, "acme")
+		return c.Owns(did)
+	}
+	const first, second, third = "+13125550100", "+13125550101", "+13125550102"
+	save(first)
+	save(first, second)
+	// An old list would reject the calls from the number that was just added.
+	if !owns(ended, first) || !owns(ended, second) {
+		t.Error("a call without time does not find the numbers of the edit")
+	}
+
+	srv.Store = noCustomers{db}
+	save(first, second, third)
+	if !owns(ended, first) {
+		t.Error("an edit whose list can not be read back leaves no customers")
+	}
+	srv.Store = db
+	if !owns(ctx, third) {
+		t.Error("the next call does not read the new list")
+	}
+	if w := do(t, srv, http.MethodDelete, "/v1/customers/acme", nil); w.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	if _, ok := srv.customer(ended, "acme"); ok {
+		t.Error("the deleted customer is still there")
+	}
+}
+
 func TestDirectionFollowsTheCustomerList(t *testing.T) {
 	srv, db := newTestServer(t)
 	if w := do(t, srv, http.MethodPut, "/v1/customers", map[string]any{"id": "acme", "name": "Acme", "dids": []string{"+1312555*"}}); w.Code != 200 {

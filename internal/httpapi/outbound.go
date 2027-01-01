@@ -123,10 +123,14 @@ func (s *Server) customer(ctx context.Context, id string) (store.Customer, bool)
 	return store.Customer{}, false
 }
 
-func (s *Server) forgetCustomers() {
+// reloadCustomers reads the list again after an edit, because the next call may
+// have no time for it. If the read fails, the old list stays until a call can
+// read the new one.
+func (s *Server) reloadCustomers(ctx context.Context) {
 	s.customersMu.Lock()
-	s.customers = nil
+	s.customersAt = time.Time{}
 	s.customersMu.Unlock()
+	s.customerList(ctx)
 }
 
 // spoofAlert pages the operator the moment one of their own customers
@@ -362,7 +366,7 @@ func (s *Server) handleCustomers(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		s.forgetCustomers()
+		s.reloadCustomers(r.Context())
 		s.audit(r, "customer.put", c.ID, fmt.Sprintf("%s, %d numbers", c.Name, len(c.DIDs)))
 		writeJSON(w, http.StatusOK, c)
 	default:
@@ -390,7 +394,7 @@ func (s *Server) handleCustomer(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		s.forgetCustomers()
+		s.reloadCustomers(r.Context())
 		s.audit(r, "customer.delete", id, "")
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 	default:

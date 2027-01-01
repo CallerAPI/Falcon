@@ -52,7 +52,7 @@ func TestAlertSettingsRoundTripAndTest(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("put: %d %s", w.Code, w.Body.String())
 	}
-	th := srv.AlertThresholds(context.Background())
+	th, _ := srv.AlertThresholds(context.Background())
 	if th.WebhookURL != hook.URL || th.SignerRejectPct != 40 || th.MinCalls != alerts.Defaults().MinCalls {
 		t.Fatalf("thresholds: %+v", th)
 	}
@@ -70,6 +70,37 @@ func TestAlertSettingsRoundTripAndTest(t *testing.T) {
 	w = do(t, srv, http.MethodGet, "/v1/audit", nil)
 	if !strings.Contains(w.Body.String(), `\"alert_webhook_url\":\"set\"`) {
 		t.Fatalf("audit must not carry the webhook url: %s", w.Body.String())
+	}
+}
+
+// The page saves all alert settings at once. Start values in place of the saved
+// ones would be written with the next save.
+func TestAlertSettingsStayWhenTheyCanNotBeRead(t *testing.T) {
+	srv, db := newTestServer(t)
+	srv.Alerts = &alerts.Watcher{Sources: alerts.Sources{Store: db, Thresholds: srv.AlertThresholds}}
+	const path = "/v1/alerts/settings"
+	if w := do(t, srv, http.MethodPut, path, map[string]any{"alert_webhook_url": "https://hooks.example/x", "alert_signer_reject_pct": 40}); w.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	saved := do(t, srv, http.MethodGet, path, nil).Body.String()
+
+	for _, c := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodPut, path, map[string]any{"alert_reject_pct": 20}},
+		{http.MethodGet, path, nil},
+		{http.MethodGet, "/v1/alerts", nil},
+		{http.MethodPost, "/v1/alerts/test", nil},
+	} {
+		srv.Store = &oneBadRead{db, 0}
+		if w := do(t, srv, c.method, c.path, c.body); w.Code != http.StatusInternalServerError {
+			t.Errorf("%s %s without the saved values: %d %s", c.method, c.path, w.Code, w.Body)
+		}
+	}
+	srv.Store = db
+	if got := do(t, srv, http.MethodGet, path, nil).Body.String(); got != saved {
+		t.Errorf("saved %s\nnow   %s", saved, got)
 	}
 }
 
