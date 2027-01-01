@@ -1328,6 +1328,14 @@ The Grafana password is stored in the Grafana volume on first start. A
 later edit of `.env` does not replace it. Delete the volume to set a new
 password.
 
+### Upgrading from Prometheus 2
+
+`monitoring/docker-compose.yml` moves from Prometheus 2.54.1 to 3.17.0.
+Prometheus 3 reads the history that version 2 stored. To roll back, set the
+image to `prom/prometheus:v2.55.1`, not lower. An older version may not read
+what Prometheus 3 stored. See the
+[migration guide](https://prometheus.io/docs/prometheus/latest/migration/).
+
 ### Upgrading from Grafana 11
 
 Back up the grafana-data volume before upgrading. To roll back, restore

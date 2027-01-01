@@ -160,6 +160,8 @@ Changed
 - Leave free disk space beside the database. `falcon.db-wal` grows while
   the dashboard or an export reads many calls, and is emptied a few
   seconds after.
+- Upgrade note: the fleet monitoring file moved from Prometheus 2.54.1 to
+  3.17.0. To roll back, use Prometheus 2.55.1, not lower.
 
 Fixed
 
