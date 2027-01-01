@@ -22,7 +22,10 @@ UNSAFE_CONTEXTS = {"from-internal", "from-internal-xfer", "from-internal-noxfer"
 
 def screen(channel):
     headers = {}
-    for name in ("From", "To", "Call-ID", "User-Agent", "P-Asserted-Identity", "Identity", "Contact"):
+    for name in ("From", "To", "Call-ID", "User-Agent", "P-Asserted-Identity", "Remote-Party-ID", "Identity", "Contact"):
+        if name == "Remote-Party-ID" and "P-Asserted-Identity" in headers:
+            # The same number in both would count twice when From shows another one.
+            continue
         try:
             value = channel.getChannelVar(variable="PJSIP_HEADER(read,%s)" % name).get("value")
         except Exception:

@@ -327,7 +327,10 @@ func (s scrubber) sip(raw string) string {
 		switch {
 		case droppedHeaders[canon]:
 			out = append(out, strings.TrimSpace(name)+": "+Redacted)
-		case calledPartyHeaders[canon]:
+		case calledPartyHeaders[canon], canon == "remote-party-id" && strings.Contains(asciiLower(value), "called"):
+			// Remote-Party-ID names the caller, or with party=called the
+			// subscriber. One header can hold both, and then both go.
+			//
 			// The rewrite keeps the host and the parameters. Both can hold a
 			// called user that is a name, so the pass over the result still
 			// has to run.

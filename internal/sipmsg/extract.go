@@ -33,11 +33,11 @@ var (
 	// behind its address: a URI at the start with an @ or a ; in it, or the first
 	// <URI>. A comma ends the entry only behind the address, outside quotes and
 	// <>. No two parts match the same text, so a long list is read once.
-	reParty = regexp.MustCompile(`(?is)^((?:[\s,]*` + scheme + `[^"<;@]*[;@]|(?:[^"<]|` + quoted + `)*<` + scheme + `[^>]*>)` +
-		`((?:[^",<]|` + quoted + `|<[^>]*>)*))(?:,|$)`)
+	reParty = regexp.MustCompile(`(?is)^((?:[\s,]*` + scheme + `[^"<;@]*[;@]|(?:[^"<]|` + quoted + `)*<` + scheme + `[^<>]*>)` +
+		`((?:[^",<]|` + quoted + `|<[^<>]*>)*))(?:,|$)`)
 	// reToURI matches the text up to the first address, and the address if it
 	// stands in <>.
-	reToURI = regexp.MustCompile(`(?is)^.*?(?:<` + scheme + `[^>]*>|` + scheme + `)`)
+	reToURI = regexp.MustCompile(`(?is)^.*?(?:<` + scheme + `[^<>]*>|` + scheme + `)`)
 	// reCalled matches the parameter party=called behind an address, not the same
 	// text in quotes or in <>.
 	reCalled   = regexp.MustCompile(`(?is)^(?:(?:[^"<]|` + quoted + `|<[^>]*>)*?;)?\s*party\s*=\s*"?called(?:[^\w-]|$)`)
@@ -140,10 +140,10 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 // callingParty returns the first Remote-Party-ID that is not about the called
 // party. An AudioCodes gateway can send one of each, and one header can hold
 // several with commas between them. A value without the word called is read
-// whole, as the other headers are.
+// whole, as the other headers are. An empty one is skipped.
 func callingParty(values []string) string {
 	for _, v := range values {
-		if !strings.Contains(strings.ToLower(v), "called") {
+		if v != "" && !strings.Contains(strings.ToLower(v), "called") {
 			return v
 		}
 		for v != "" {

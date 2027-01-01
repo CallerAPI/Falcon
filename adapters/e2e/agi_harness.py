@@ -21,6 +21,7 @@ def run(falcon_url, caller, callee):
         "PJSIP_HEADER(read,To)": "<sip:%s@carrier.example>" % callee,
         "PJSIP_HEADER(read,Call-ID)": "agi-e2e-%s@203.0.113.9" % caller,
         "PJSIP_HEADER(read,User-Agent)": "e2e-harness/1.0",
+        "PJSIP_HEADER(read,Remote-Party-ID)": "<sip:%s@203.0.113.9>;party=calling" % caller,
         "PJSIP_HEADER(read,Contact)": "<sip:%s@203.0.113.9>" % caller,
         "PJSIP_HEADER(read,Max-Forwards)": "70",
         # A real INVITE carries an offer. The adapter forwards this header.

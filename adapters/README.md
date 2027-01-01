@@ -69,6 +69,9 @@ Send the `Content-Type` of the INVITE. Falcon uses it to tell an INVITE
 with an audio offer from one without. When a request has no
 `Content-Type` and no body, Falcon does not score the offer.
 
+Send `P-Asserted-Identity`. If the call has none, send `Remote-Party-ID`.
+Falcon reads the number behind a hidden caller ID there.
+
 A switch that signs the call on the way out, after the screen, sends what
 it will sign with. The INVITE it screens has no Identity header yet:
 

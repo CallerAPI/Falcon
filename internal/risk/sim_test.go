@@ -879,6 +879,17 @@ func TestTopCallersAreFromTheLastHour(t *testing.T) {
 	}
 }
 
+// A copied call with no caller ID has no number to show.
+func TestTopCallerWithNoNumberIsUnknown(t *testing.T) {
+	e, start := New(), time.Unix(1_797_900_000, 0)
+	for range 2 {
+		e.Add(Call{Customer: "x", To: "+14155550123", At: start})
+	}
+	if got := e.Results(start)[0].Callers; len(got) != 1 || got[0].Number != "unknown" || got[0].Calls != 2 {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestDistinctCount(t *testing.T) {
 	for _, n := range []int{10, 1000, 50_000} {
 		var h hll

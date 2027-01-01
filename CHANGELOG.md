@@ -86,6 +86,9 @@ Security
   it, and the first header when a message has no request line. Before, a
   number or the PASSporT there was sent as it was. Only a raw post to
   `/v1/screen` can hold such a message.
+- Telemetry redacts a `Remote-Party-ID` with `party=called`. Before, the name of
+  your subscriber in it was sent as it was, and so was a number that is not the
+  one in `To`. Upgrade if your switch sends this header.
 - Telemetry redacts the called number when bytes that are not UTF-8 stand
   between its digits. Before, such a number in a Call-ID, a User-Agent, a
   reason or another SIP header was sent as it was.
@@ -459,6 +462,15 @@ Fixed
   `P-Asserted-Identity`, Falcon takes the word of the switch for this header. A
   `Remote-Party-ID` with `party=called` is not the caller, also when one header
   holds both parties with a comma between them.
+- The Kamailio, OpenSIPS, FreeSWITCH and Asterisk ARI adapters send
+  `Remote-Party-ID` when a call has no `P-Asserted-Identity`. Before, only the
+  Asterisk AGI script sent it. Copy the adapter file again to get this. Such a
+  call that shows another number in `From` then gets the 20 points of
+  `from_rpid_mismatch`, as on the call bridge.
+- A `<` that does not close, or an empty first header, no longer keeps Falcon
+  from reading which party a `Remote-Party-ID` names.
+- `GET /v1/risk` and the `customer_risk` webhook say `unknown` for calls with no
+  caller ID. Before, they showed an empty number.
 - Upgrade note: if your switch removes `P-Asserted-Identity` from peers you do
   not trust, make it remove `Remote-Party-ID` from them too.
 - Upgrade note: a word such as `anonymous` in `P-Asserted-Identity` does not count

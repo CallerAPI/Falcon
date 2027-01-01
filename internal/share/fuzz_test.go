@@ -54,6 +54,7 @@ func FuzzRedact(f *testing.F) {
 	f.Add("0\r\nHistory-Info: <sip:4155550999@x>;index=1, <sip:4155550777@x>;index=1.1\r\n\r\n", "", "")
 	f.Add("0\r\nDiversion: <tel:4155550999>, <tel:4155550777>\r\n\r\n", "", "")
 	f.Add("0\r\nb: <sip:4155550999@x>\r\n\r\n", "", "")
+	f.Add("0\r\nRemote-Party-ID: <sip:4155550999@x>;party=called\r\n\r\n", "", "")
 	// A stray quote hides the comma between the values.
 	f.Add("0\r\nDiversion: 5\" <sip:4155550999@x>, 6\" <sip:4155550777@x>\r\n\r\n", "", "")
 	// Punctuation inside the last seven digits of the called number.
@@ -136,7 +137,9 @@ func FuzzRedact(f *testing.F) {
 		}
 		for _, line := range lines[1:] {
 			name, value, _ := strings.Cut(line, ":")
-			if slices.Contains(subscriberHeaders, strings.ToLower(strings.TrimSpace(name))) && shownNumber(value) != "" {
+			name = strings.ToLower(strings.TrimSpace(name))
+			called := name == "remote-party-id" && strings.Contains(value, "party=called")
+			if (called || slices.Contains(subscriberHeaders, name)) && shownNumber(value) != "" {
 				t.Fatalf("forwarded number leaked: %q", line)
 			}
 		}

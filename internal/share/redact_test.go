@@ -194,6 +194,11 @@ func TestRedactHidesEveryForwardedNumber(t *testing.T) {
 		{"Diversion: <tel:4155550999>;reason=unconditional, <tel:4155550777>;reason=no-answer",
 			"Diversion: <tel:REDACTED>;reason=unconditional, <tel:REDACTED>;reason=no-answer"},
 		{"b: " + a, "b: " + hidden},
+		// Remote-Party-ID names the caller, unless it says party=called.
+		{`Remote-Party-ID: "Doe, Jane" ` + a + ";screen=yes;Party=Called", "Remote-Party-ID: " + hidden + ";screen=yes;Party=Called"},
+		{"Remote-Party-ID: " + a + `;party=calling, "Jane" ` + b + ";party=called",
+			"Remote-Party-ID: " + hidden + ";party=calling, " + hidden + ";party=called"},
+		{`Remote-Party-ID: "Bob" ` + a + ";party=calling", `Remote-Party-ID: "Bob" ` + a + ";party=calling"},
 		// A comma inside quotes or <> does not split a value.
 		{`Diversion: "Doe, \"JJ, Jane" ` + a + `;reason=away, "Roe, Rick" ` + b,
 			"Diversion: " + hidden + ";reason=away, " + hidden},

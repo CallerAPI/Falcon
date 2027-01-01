@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -247,7 +248,8 @@ func TestVerifyWithoutACallingNumber(t *testing.T) {
 		if r.Verstat != tc.want {
 			t.Errorf("%s: %s, want %s, errors %v", tc.name, r.Verstat, tc.want, r.Errors)
 		}
-		if said := strings.Contains(strings.Join(r.Errors, " "), "no calling number"); said != (tc.from == "") {
+		// The dashboard looks for the whole text, also in stored events.
+		if said := slices.Contains(r.Errors, "no calling number to compare with orig tn"); said != (tc.from == "") {
 			t.Errorf("%s: errors %v", tc.name, r.Errors)
 		}
 	}

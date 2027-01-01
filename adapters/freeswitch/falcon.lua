@@ -40,6 +40,7 @@ end
 -- The offer the caller sent. A late-offer INVITE has none, and then
 -- Content-Type is left out so Falcon does not read it as a missing offer.
 local sdp = var("switch_r_sdp")
+local asserted = first(var("sip_P-Asserted-Identity"), var("sip_h_P-Asserted-Identity"))
 
 -- Direction and customer. Set falcon_direction=outbound and
 -- falcon_customer=<account id> in the dialplan for calls your own
@@ -57,7 +58,10 @@ local payload = {
     To = asSIP(first(var("sip_full_to"), var("sip_h_To"), var("sip_to_uri"))),
     ["Call-ID"] = var("sip_call_id") or "",
     ["User-Agent"] = var("sip_user_agent") or "",
-    ["P-Asserted-Identity"] = first(var("sip_P-Asserted-Identity"), var("sip_h_P-Asserted-Identity")),
+    ["P-Asserted-Identity"] = asserted,
+    -- Only without P-Asserted-Identity. The same number in both would count
+    -- twice when From shows another one.
+    ["Remote-Party-ID"] = asserted == "" and var("sip_Remote-Party-ID") or nil,
     Identity = var("sip_h_Identity") or "",
     ["X-BCID-Assertion"] = first(var("sip_h_X-BCID-Assertion"), var("sip_h_X-Bcid-Assertion")),
     Contact = asSIP(var("sip_contact_uri")),

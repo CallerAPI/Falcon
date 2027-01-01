@@ -3,7 +3,8 @@
 
 An event with invite_no_sdp fails the run.
 An Asterisk, FreeSWITCH, Kamailio, or OpenSIPS event fails the run when
-the stored message has no Content-Type application/sdp.
+the stored message has no Content-Type application/sdp or no
+Remote-Party-ID.
 A switch this run started must leave at least one event.
 SIP redirect events use a sip/ switch name. They stay out of that list.
 The invite_no_sdp check still covers them.
@@ -14,7 +15,8 @@ import sys
 import urllib.request
 
 SWITCHES = ("asterisk", "freeswitch", "kamailio", "opensips")
-OFFER = "content-type: application/sdp"
+# Every test call has both, and each adapter must forward them.
+FORWARDED = ("content-type: application/sdp", "remote-party-id: <sip:")
 
 
 def failures(events, raw_of, expected):
@@ -28,8 +30,10 @@ def failures(events, raw_of, expected):
         reasons = event.get("reasons") or []
         if any(reason.get("code") == "invite_no_sdp" for reason in reasons):
             no_offer.append(event["id"])
-        if switch in SWITCHES and OFFER not in (raw_of(event["id"]) or "").lower():
-            unnamed.append(event["id"])
+        if switch in SWITCHES:
+            raw = (raw_of(event["id"]) or "").lower()
+            if not all(header in raw for header in FORWARDED):
+                unnamed.append(event["id"])
     missing = [name for name in expected if name not in seen]
     return no_offer, unnamed, missing
 
@@ -38,8 +42,8 @@ def self_test():
     def raw(mapping):
         return lambda event_id: mapping.get(event_id, "")
 
-    sdp = "INVITE sip:x SIP/2.0\nContent-Type: application/sdp\n\n"
-    bare = "INVITE sip:x SIP/2.0\n\n"
+    sdp = "INVITE sip:x SIP/2.0\nContent-Type: application/sdp\nRemote-Party-ID: <sip:1@x>\n\n"
+    bare = "INVITE sip:x SIP/2.0\nContent-Type: application/sdp\n\n"
     asterisk_only = [
         {"id": 1, "switch": "sip/127.0.0.1", "reasons": []},
         {"id": 2, "switch": "asterisk", "reasons": []},
@@ -98,7 +102,7 @@ def live(port, token, expected):
     no_offer, unnamed, missing = failures(events, raw_of, expected)
     adapters = [event for event in events if event.get("switch") in SWITCHES]
     print(
-        "events=%d adapter_events=%d invite_no_sdp=%s no_content_type=%s missing=%s"
+        "events=%d adapter_events=%d invite_no_sdp=%s header_not_forwarded=%s missing=%s"
         % (len(events), len(adapters), no_offer, unnamed, missing)
     )
     if no_offer or unnamed or missing:

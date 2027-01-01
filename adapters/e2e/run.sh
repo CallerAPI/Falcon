@@ -277,7 +277,7 @@ fi
 
 # Every INVITE in this run carries an offer. No event may say it has none.
 # Every Asterisk, FreeSWITCH, Kamailio, and OpenSIPS event must name
-# Content-Type. A switch this run started must leave at least one event.
+# Content-Type and Remote-Party-ID. A switch this run started must leave at least one event.
 echo "== offer"
 python3 adapters/e2e/offer_check.py --self-test || fail=1
 python3 adapters/e2e/offer_check.py "$PORT" "$TOKEN" "$offer_switches" || fail=1

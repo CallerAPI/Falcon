@@ -326,12 +326,13 @@ Then:
   customer's numbers, and `suggested_action`.
 - For a hidden caller ID, Falcon checks the number in
   `P-Asserted-Identity`. If that header names no caller, Falcon checks the one
-  in `Remote-Party-ID`. Of our adapters, only the Asterisk AGI script sends
-  that header. Without a number in one of them, Falcon rejects the call. A
-  `From` with a host and no user part, such as `<sip:10.0.0.5>`, is a hidden
-  caller ID too. Falcon takes the word of the switch for both headers. If your
-  switch removes `P-Asserted-Identity` from peers you do not trust, make it
-  remove `Remote-Party-ID` from them too.
+  in `Remote-Party-ID`. The adapters for Kamailio, OpenSIPS, FreeSWITCH and
+  Asterisk ARI send that header only when the call has no
+  `P-Asserted-Identity`. Without a number in one of them, Falcon rejects the
+  call. A `From` with a host and no user part, such as `<sip:10.0.0.5>`, is a
+  hidden caller ID too. Falcon takes the word of the switch for both headers.
+  If your switch removes `P-Asserted-Identity` from peers you do not trust,
+  make it remove `Remote-Party-ID` from them too.
 - Every call from the customer carries the account label, so Calls,
   alerts, and the traceback pack can be filtered by customer.
 - The alert watcher pages when a customer's reject rate crosses

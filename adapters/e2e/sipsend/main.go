@@ -59,6 +59,7 @@ func main() {
 		fmt.Sprintf("CSeq: 1 %s", m),
 		fmt.Sprintf("Contact: <sip:%s@%s>", *from, local),
 		"User-Agent: " + *ua,
+		fmt.Sprintf("Remote-Party-ID: <sip:%s@%s>;party=calling", *from, local),
 	}
 	if body != "" {
 		headers = append(headers, "Content-Type: application/sdp")
