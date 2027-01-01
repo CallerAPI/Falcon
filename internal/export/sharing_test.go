@@ -139,6 +139,34 @@ func TestCallsTakenWithoutSharingStayHere(t *testing.T) {
 	}
 }
 
+// The share switch holds by itself, also for a queue that has a CallerAPI. With
+// it on, the same calls make two posts: the rejected call and the hourly counts.
+func TestShareSwitchHoldsEachPost(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		for _, withBucket := range []bool{false, true} {
+			t.Run(fmt.Sprintf("on %v bucket %v", on, withBucket), func(t *testing.T) {
+				c := &collector{}
+				q, db, _, b := bucketQueue(t, c)
+				if !withBucket {
+					q.S3 = nil
+				}
+				q.CallerAPIReady = func(context.Context) bool { return on }
+				take(t, db, splitHour)
+				q.drain(context.Background())
+				if want := map[bool]int{true: 2}[on]; len(c.bodies) != want {
+					t.Errorf("%d posts, want %d", len(c.bodies), want)
+				}
+				if withBucket {
+					b.has(t, 4, 1)
+				}
+				if left, err := db.InBucket(context.Background(), 100); err != nil || len(left) != 0 {
+					t.Errorf("%d calls wait for CallerAPI, %v", len(left), err)
+				}
+			})
+		}
+	}
+}
+
 // Calls that waited for CallerAPI when sharing went off do not go out later.
 func TestCallsThatWaitedWhenSharingWentOffStayHere(t *testing.T) {
 	for _, withBucket := range []bool{false, true} {

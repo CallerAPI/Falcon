@@ -387,14 +387,14 @@ func (s fullStore) Unexported(_ context.Context, limit int) ([]store.Event, erro
 }
 func (fullStore) MarkExported(context.Context, []int64) error { return nil }
 
-// countPosts takes 3*batchSize posts. The error after them ends a tick that has
-// no limit.
+// countPosts takes 3*batchSize posts, or one more than the limit of a tick when
+// that is more. The error after them ends a tick that has no limit.
 type countPosts int
 
 func (n *countPosts) RoundTrip(r *http.Request) (*http.Response, error) {
 	*n++
 	status := http.StatusOK
-	if *n > 3*batchSize {
+	if *n > max(3*batchSize, maxPostsPerTick+1) {
 		status = http.StatusInternalServerError
 	}
 	return &http.Response{StatusCode: status, Body: http.NoBody, Request: r}, nil
@@ -417,5 +417,57 @@ func TestPostsOfOneTickAreBounded(t *testing.T) {
 	q.drain(context.Background())
 	if posts != maxPostsPerTick {
 		t.Errorf("%d S3 files in one tick, want %d", posts, maxPostsPerTick)
+	}
+}
+
+// cleanStore has clean calls for twice the batches that one tick may take.
+type cleanStore struct {
+	fullStore
+	batches int
+}
+
+func (s *cleanStore) Unexported(_ context.Context, limit int) ([]store.Event, error) {
+	if s.batches++; s.batches > 2*maxPostsPerTick {
+		return nil, nil
+	}
+	return slices.Repeat([]store.Event{{ID: 1, Action: score.ActionAllow}}, limit), nil
+}
+
+// A batch of clean calls makes no post. It counts for the limit all the same.
+func TestBatchesWithoutAPostAreBounded(t *testing.T) {
+	c := &collector{}
+	q, db, _ := splitQueue(t, c)
+	s := &cleanStore{fullStore: fullStore{Store: db}}
+	q.Store = s
+	q.drain(context.Background())
+	if s.batches != maxPostsPerTick || len(c.bodies) != 0 {
+		t.Errorf("%d batches and %d posts in one tick, want %d and 0", s.batches, len(c.bodies), maxPostsPerTick)
+	}
+}
+
+// stopAtThree stops Falcon when the bucket has the third file.
+type stopAtThree struct {
+	countPosts
+	stop context.CancelFunc
+}
+
+func (s *stopAtThree) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.countPosts.RoundTrip(r)
+	if s.countPosts == 3 {
+		s.stop()
+	}
+	return resp, err
+}
+
+func TestStopEndsTheTick(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	files, posts := stopAtThree{stop: stop}, countPosts(0)
+	q, db, _, _ := bucketQueue(t, &collector{})
+	q.Store = fullBucket{fullStore{db, "x"}}
+	q.S3.HTTP, q.CallerAPI.HTTP = &http.Client{Transport: &files}, &http.Client{Transport: &posts}
+	q.drain(ctx)
+	if files.countPosts != 3 || posts != 0 {
+		t.Errorf("%d files and %d posts in a tick that was stopped at the third file, want 3 and 0", files.countPosts, posts)
 	}
 }
