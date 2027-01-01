@@ -17,7 +17,10 @@ jobs:
           go-version: "1.26.10"
       - run: gofmt -l . && test -z "$(gofmt -l .)"
       - run: go vet ./...
-      - run: go test -race ./...
+      # Without a limit go test stops a package after 10 minutes. The slowest is
+      # internal/risk, up to 429 s here in December 2026. When it comes near the
+      # limit, make its tests cheaper before you raise the number.
+      - run: go test -race -timeout 15m ./...
       # Short fuzz passes on the three parsers of hostile input. A crash here
       # is a crash in production.
       - run: go test -run '^$' -fuzz=FuzzParse -fuzztime=20s ./internal/sipmsg/

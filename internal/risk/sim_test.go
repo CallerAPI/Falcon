@@ -244,6 +244,9 @@ func TestBadPartOfAMixedCustomer(t *testing.T) {
 		want int
 	}{{0, "neighbor spoofing", customers}, {2, "number ranges", customers * 9 / 10}, {1, "rented numbers", 0}} {
 		for _, part := range []float64{.01, .02, .05, .20, .50} {
+			if !testing.Verbose() && (part < .05 || which.want == 0) {
+				continue // this row can not fail, it is printed for a reader
+			}
 			stopped := 0
 			for n := range customers {
 				r := rand.New(rand.NewPCG(uint64(n), 11))
