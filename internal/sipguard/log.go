@@ -25,6 +25,8 @@ const parseFailure = "failed to parse"
 var guarded = map[string]string{
 	parseFailure:                         "sip message did not parse, dropped",
 	"Server tx failed to handle request": "sip request could not be handled, dropped",
+
+	// The blank line keeps gofmt of Go 1.26 and of Go 1.27 on the same columns.
 	"Failed to send stateless 400 for malformed request": "sip error reply not sent",
 	"Client tx failed to handle response":                "sip response could not be handled, dropped",
 }

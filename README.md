@@ -1204,7 +1204,8 @@ ones carriers and apps flag. Import a file. Falcon sends it to CallerAPI
 with the API key, and CallerAPI reads the numbers out of it. CSV,
 spreadsheets, PDF, JSON, and plain text all work. The file does not need a
 fixed column. Each check costs 1 credit. A repeat check of the same
-number costs 1 credit. Flagged numbers are first.
+number costs 1 credit. A file with no numbers, or one that CallerAPI
+cannot read, costs 1 credit. Flagged numbers are first.
 
 The same page rechecks that list on a schedule. Pick the interval, the
 days, the hours, and the time zone. Cron runs the checks. Each recheck

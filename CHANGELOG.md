@@ -199,6 +199,9 @@ Fixed
 - Number check: every import costs 1 credit per number, also for a number that
   you imported before. The page said that only new numbers cost a credit. Now
   it says the same as the README. The price did not change.
+- Number check: the README now says that a file with no numbers, or one that
+  CallerAPI cannot read, costs 1 credit. The price did not change. Settings,
+  Add-ons names the price in the same words as the page.
 - The hourly clean-up works in steps of 1,000 calls and stores new calls in
   between, until nothing expired is left. It does not read again what it has
   blanked. Before, it had one minute for all of it, and new calls waited to

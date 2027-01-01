@@ -141,7 +141,7 @@ func (s *Server) modules(ctx context.Context) []Module {
 	}
 	out = append(out, ai)
 
-	nc := Module{ID: "number_check", Title: "Number check", Summary: "Keeps a list of your own numbers and rechecks their reputation on a schedule. 1 credit per number.", State: "off", Paid: true}
+	nc := Module{ID: "number_check", Title: "Number check", Summary: "Keeps a list of your own numbers and rechecks their reputation on a schedule. 1 credit per number on each import and each recheck.", State: "off", Paid: true}
 	if s.NumberCheck != nil {
 		nc.State = "on"
 	} else {

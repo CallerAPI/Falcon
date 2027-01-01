@@ -519,6 +519,24 @@ func TestDisplayTextSaysAbuseNotFraud(t *testing.T) {
 	}
 }
 
+// An import checks every number in the file, also one that is saved already.
+func TestNumberCheckPriceIsPerImport(t *testing.T) {
+	const price = "1 credit per number on each import and each recheck"
+	js, err := fs.ReadFile(WebFS(), "web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := newTestServer(t)
+	for name, text := range map[string]string{
+		"app.js":      string(js),
+		"/v1/modules": do(t, srv, http.MethodGet, "/v1/modules", nil).Body.String(),
+	} {
+		if !strings.Contains(text, price) || strings.Contains(text, "new number") {
+			t.Errorf("%s: want %q, and no price for a \"new number\"", name, price)
+		}
+	}
+}
+
 // A rule needs a number, so the Overview offers none for a hidden caller. A
 // recorded scam call is still named. Calls with no caller ID share one row.
 func TestOverviewOffersNoRuleForAHiddenCaller(t *testing.T) {
