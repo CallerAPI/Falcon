@@ -624,7 +624,7 @@
         if (!b) return;
         const [kind, subject, value] = b.dataset.rule.split("|");
         b.disabled = true;
-        await addRule({ kind, subject, value, note: "from call " + ev.id }, (kind === "deny" ? "Blocked " : "Allowed ") + value);
+        if (!(await addRule({ kind, subject, value, note: "from call " + ev.id }, (kind === "deny" ? "Blocked " : "Allowed ") + value))) b.disabled = false;
       };
       if ($("#dwAudio")) this.audioSection(ev);
       if ($("#dwFas")) this.fasSection(ev);
@@ -1354,4 +1354,12 @@
   loadStatus();
   startLive();
   navigate();
+  // The browser keeps a page that was left, and its stream too. It allows six
+  // connections, so on the sixth visit nothing else got through.
+  window.addEventListener("pagehide", () => { if (live.es) { live.es.close(); live.es = null; } });
+  window.addEventListener("pageshow", (e) => {
+    if (!e.persisted) return;
+    startLive();
+    if (state.view.onLive) state.view.rangeChanged(); // load the calls it missed
+  });
 })();

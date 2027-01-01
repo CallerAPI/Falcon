@@ -132,15 +132,19 @@ func (c *Client) call(ctx context.Context, method, path, contentType string, bod
 	if err != nil {
 		return nil, err
 	}
+	var payload map[string]any
+	err = json.Unmarshal(raw, &payload)
 	if resp.StatusCode != http.StatusOK {
-		var payload map[string]any
-		_ = json.Unmarshal(raw, &payload)
 		for _, key := range []string{"message", "error"} {
 			if msg, ok := payload[key].(string); ok && msg != "" {
 				return nil, errors.New(msg)
 			}
 		}
 		return nil, fmt.Errorf("number check: %s", resp.Status)
+	}
+	// CallerAPI always answers with an object. A login page of a proxy is none.
+	if err != nil || payload == nil {
+		return nil, errors.New("number check: the answer did not come from CallerAPI")
 	}
 	return raw, nil
 }

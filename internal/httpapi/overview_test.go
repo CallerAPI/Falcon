@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/callerapi/falcon/internal/alerts"
 	"github.com/callerapi/falcon/internal/numbercheck"
 	"github.com/callerapi/falcon/internal/score"
 	"github.com/callerapi/falcon/internal/store"
@@ -443,7 +445,7 @@ func TestNumberCheckImportTooLargeComesBeforeTooSlow(t *testing.T) {
 
 // An error page of a proxy is not JSON. The page reads each answer as text
 // first, and takes only an object for an answer of Falcon. So each call of the
-// page must get an object, also when it is refused.
+// page must get an object when it works, or a click that worked looks failed.
 func TestPageTakesOnlyAnObjectForAnAnswer(t *testing.T) {
 	raw, err := fs.ReadFile(WebFS(), "web/app.js")
 	if err != nil {
@@ -458,19 +460,131 @@ func TestPageTakesOnlyAnObjectForAnAnswer(t *testing.T) {
 	if !strings.Contains(answer, `if (!data || typeof data !== "object" || Array.isArray(data)) throw`) {
 		t.Error("answer() takes a page of a proxy with a 200 for an answer of Falcon")
 	}
-
-	srv, _ := newTestServer(t)
-	calls := regexp.MustCompile(`\b(get|post|put|del)\("(/v1/[^"]+)"`).FindAllStringSubmatch(js, -1)
-	if len(calls) < 30 {
-		t.Fatalf("found %d calls in app.js, the page has more", len(calls))
+	if !strings.Contains(answer, `(res.status + " " + res.statusText).trim()`) {
+		t.Error("answer() ends an error over HTTP/2 in a space")
 	}
-	method := map[string]string{"get": http.MethodGet, "post": http.MethodPost, "put": http.MethodPut, "del": http.MethodDelete}
-	for _, c := range calls {
-		w := do(t, srv, method[c[1]], c[2], "{}")
-		var data map[string]any
-		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data == nil {
-			t.Errorf("%s %s: %d %q, want an object", method[c[1]], c[2], w.Code, w.Body)
+
+	// Links and the live stream carry the token. All other paths are calls.
+	method := map[string]string{"": "GET", "get": "GET", "post": "POST", "fetch": "POST", "put": "PUT", "del": "DELETE"}
+	paths := regexp.MustCompile(`(?:\b(get|post|put|del|fetch|withToken)\()?"(/v1/[^"]+)"`).FindAllStringSubmatch(js, -1)
+	if n := strings.Count(js, "/v1/"); n != len(paths) {
+		t.Errorf("app.js names %d paths, this test reads %d of them", n, len(paths))
+	}
+	tested := map[string]bool{}
+	for _, p := range paths {
+		if p[1] != "withToken" {
+			tested[method[p[1]]+" "+p[2]] = false
 		}
+	}
+
+	// A stand-in for CallerAPI and for the webhook of the alerts.
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{"answer":"none"}`) }))
+	defer api.Close()
+	srv, _ := newTestServer(t)
+	srv.NumberCheck = numbercheck.New(api.URL, "key-1")
+	srv.Assistant = AssistantConfig{Provider: "callerapi", CallerAPIBase: api.URL}
+	srv.Alerts = &alerts.Watcher{Sources: alerts.Sources{Store: srv.Store, Thresholds: srv.AlertThresholds}}
+	screenJSON(t, srv, outboundInvite("+13125550100", "+14155550100", "page-1"))
+
+	// The call as app.js has it, the rest of its path, and its body. The first
+	// row of each table has the ID 1.
+	for _, c := range [][3]string{
+		{"GET /v1/health"},
+		{"GET /v1/status"},
+		{"GET /v1/config"},
+		{"GET /v1/modules"},
+		{"GET /v1/overview?range=", "24h"},
+		{"GET /v1/events?", "range=24h&limit=60"},
+		{"GET /v1/events/", "1"},
+		{"GET /v1/suspects?limit=60&range=", "24h"},
+		{"GET /v1/parties?by=signer&limit=100&range=", "24h"},
+		{"GET /v1/parties?by=ip&limit=100&range=", "24h"},
+		{"GET /v1/vendors?range=", "24h"},
+		{"GET /v1/upstreams/report?month=", "2026-12"},
+		{"GET /v1/settings"},
+		{"PUT /v1/settings", "", `{"mode":"monitor"}`},
+		{"PUT /v1/alerts/settings", "", `{"alert_webhook_url":"` + api.URL + `"}`},
+		{"POST /v1/alerts/test", "", `{}`},
+		{"GET /v1/alerts?limit=8"},
+		{"GET /v1/audit?limit=12"},
+		{"POST /v1/reload", "", `{}`},
+		{"POST /v1/insights/dismiss", "", `{"key":"mode:monitor","hours":24}`},
+		{"POST /v1/assistant", "", `{"question":"what happened?","range":"24h"}`},
+		{"POST /v1/numbercheck/import", "", "+13125550100"},
+		{"GET /v1/numbercheck/view?q="},
+		{"GET /v1/numbercheck/schedule"},
+		{"PUT /v1/numbercheck/schedule", "", `{"enabled":false}`},
+		{"POST /v1/rules", "", `{"kind":"deny","subject":"number","value":"+18005550199"}`},
+		{"GET /v1/rules"},
+		{"DELETE /v1/rules/", "1"},
+		{"POST /v1/routes", "", `{"prefix":"9901","label":"Vendor X","carry":"all"}`},
+		{"GET /v1/routes"},
+		{"DELETE /v1/routes/", "1"},
+		{"PUT /v1/customers", "", `{"id":"acme","dids":["+13125550100"]}`},
+		{"GET /v1/customers"},
+		{"DELETE /v1/customers/", "acme"},
+		{"POST /v1/upstreams", "", `{"name":"Northwind Voice","ips":["192.0.2.10"]}`},
+		{"GET /v1/upstreams"},
+		{"DELETE /v1/upstreams/", "1"},
+		{"POST /v1/tracebacks", "", `{"from":"+13125550100","call_at":"2026-12-30 12:00:00"}`},
+		{"GET /v1/tracebacks"},
+		{"POST /v1/tracebacks/", "1", `{"status":"answered"}`},
+	} {
+		if _, ok := tested[c[0]]; !ok {
+			t.Errorf("app.js has no call %s", c[0])
+		}
+		tested[c[0]] = true
+		verb, path, _ := strings.Cut(c[0]+c[1], " ")
+		w := do(t, srv, verb, path, c[2])
+		var data map[string]any
+		err := json.Unmarshal(w.Body.Bytes(), &data)
+		// The recorder keeps the body of a 204. A browser never gets it.
+		if w.Code != http.StatusOK && w.Code != http.StatusCreated || err != nil || data == nil {
+			t.Errorf("%s %s: %d %q, want a 200 or 201 with an object", verb, path, w.Code, w.Body)
+		}
+	}
+	for call, ok := range tested {
+		if !ok {
+			t.Errorf("app.js has the call %s, add it to this test", call)
+		}
+	}
+}
+
+// addRule shows the error and returns false. A click that does not look at it
+// leaves its button off, and a second try does nothing.
+func TestPageTurnsARuleButtonOnAgainAfterAnError(t *testing.T) {
+	js, err := fs.ReadFile(WebFS(), "web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line := regexp.MustCompile(`(?m)^\s*await addRule\(.*`).Find(js); line != nil {
+		t.Errorf("app.js does not look at the answer of addRule: %s", bytes.TrimSpace(line))
+	}
+}
+
+// A proxy can answer for CallerAPI with a page of its own and a 200. Falcon
+// does not pass it on, and logs no change that CallerAPI never got.
+func TestNumberCheckTakesOnlyAnAnswerOfCallerAPI(t *testing.T) {
+	page := ""
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, page) }))
+	defer api.Close()
+	srv, db := newTestServer(t)
+	srv.NumberCheck = numbercheck.New(api.URL, "key-1")
+	for _, page = range []string{"<html>Please log in</html>", `[]`, `null`, ``} {
+		for _, c := range [][3]string{
+			{http.MethodGet, "view"},
+			{http.MethodPost, "import", "+13125550100"},
+			{http.MethodGet, "schedule"},
+			{http.MethodPut, "schedule", `{"enabled":true}`},
+		} {
+			w := do(t, srv, c[0], "/v1/numbercheck/"+c[1], c[2])
+			if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "did not come from CallerAPI") {
+				t.Errorf("%s %s, the API sends %q: %d %q, want a 502 that says why", c[0], c[1], page, w.Code, w.Body)
+			}
+		}
+	}
+	if log, err := db.AuditLog(context.Background(), 10); err != nil || len(log) != 0 {
+		t.Errorf("audit log %+v %v, want no line", log, err)
 	}
 }
 

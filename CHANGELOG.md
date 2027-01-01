@@ -202,6 +202,14 @@ Fixed
 - The page no longer takes a page of a proxy, such as a login page, for an
   answer of Falcon. Before, it could say that a number is blocked or that a
   setting is saved when the request never reached Falcon.
+- The Block and Allow buttons of an opened call work again after an error.
+  Before, they stayed off until you opened the call again.
+- The page closes its live stream when you leave it. Before, a browser could keep
+  the stream of each visit, and on the sixth visit in one tab a click did
+  nothing for some seconds.
+- Number check: a page of a proxy between Falcon and CallerAPI is an error, with
+  a clear text. Before, `/v1/numbercheck/schedule` passed it on with a 200, and
+  Falcon logged a change of the schedule that was not saved.
 - Number check: every import costs 1 credit per number, also for a number that
   you imported before. The page said that only new numbers cost a credit. Now
   it says the same as the README. The price did not change.
