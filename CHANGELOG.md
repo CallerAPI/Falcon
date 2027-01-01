@@ -210,6 +210,9 @@ Fixed
 - Number check: a page of a proxy between Falcon and CallerAPI is an error, with
   a clear text. Before, `/v1/numbercheck/schedule` passed it on with a 200, and
   Falcon logged a change of the schedule that was not saved.
+- The dashboard fits on a phone held upright. Before, Threats, Rules and Settings
+  were wider than the screen, a message such as the answer to an import was
+  mostly outside it, and some buttons, such as Save levels, could not be reached.
 - Number check: every import costs 1 credit per number, also for a number that
   you imported before. The page said that only new numbers cost a credit. Now
   it says the same as the README. The price did not change.
