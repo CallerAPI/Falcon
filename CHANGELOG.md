@@ -259,6 +259,10 @@ Fixed
 - A call that has no time to read your customers right after you edit them finds
   the new list. Before, it found none, so a caller ID that the customer does not
   own could pass.
+- Two scripts that save different alert settings with `PUT /v1/alerts/settings`
+  at the same moment no longer undo each other.
+- A failed read of the database no longer makes the telemetry skip the hourly
+  counts that wait after an outage, or send an hour twice.
 - The start log names monitor mode also when you saved it in Settings.
 - The call bridge stores a hangup of the caller as ended by the caller,
   also when it reads the BYE before the ACK. Before, such a call could be

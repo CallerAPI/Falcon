@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -492,6 +493,43 @@ func TestCleanCallsTravelAsCounts(t *testing.T) {
 	}
 	if strings.Join(kinds, ",") != "late:sample" {
 		t.Fatalf("with every clean call sampled: %v", kinds)
+	}
+}
+
+// noMark can not read the mark of the next hour while it is down.
+type noMark struct {
+	store.Store
+	down bool
+}
+
+func (s *noMark) KVGet(ctx context.Context, key string) (string, error) {
+	if s.down && key == kvRollupNext {
+		return "", errors.New("no time left")
+	}
+	return s.Store.KVGet(ctx, key)
+}
+
+// Two hours wait after an outage. A failed read of the mark skips neither, and
+// it does not send an hour again.
+func TestAFailedReadOfTheMarkSkipsNoHour(t *testing.T) {
+	ctx := context.Background()
+	c := &collector{}
+	q, db, now := splitQueue(t, c)
+	mark := &noMark{Store: db}
+	q.Store = mark
+	for hour := range 3 {
+		take(t, db, splitHour.Add(time.Duration(hour)*time.Hour))
+	}
+	q.drain(ctx) // The counts of 9.
+	mark.down = true
+	q.drain(ctx)
+	*now = now.Add(2 * time.Hour)
+	q.drain(ctx)
+	mark.down = false
+	q.drain(ctx)
+	// The called numbers are counted over 24 hours.
+	if _, counts := c.sent(); !slices.Equal(counts, []string{"21T09 3 4", "21T10 3 8", "21T11 3 12"}) {
+		t.Errorf("counts %v arrived, want 9, 10 and 11 once each", counts)
 	}
 }
 

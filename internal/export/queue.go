@@ -247,7 +247,12 @@ func (q *Queue) sendRollups(ctx context.Context) {
 	now := q.clock().UTC()
 	ready := now.Add(-time.Hour - rollupDelay).Truncate(time.Hour)
 	next := ready
-	if v, _ := q.Store.KVGet(ctx, kvRollupNext); v != "" {
+	v, err := q.Store.KVGet(ctx, kvRollupNext)
+	if err != nil {
+		log.Printf("falcon telemetry: read rollup mark: %v", err)
+		return
+	}
+	if v != "" {
 		if t, err := time.Parse(time.RFC3339, v); err == nil {
 			next = t.UTC()
 		}

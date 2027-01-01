@@ -104,6 +104,64 @@ func TestAlertSettingsStayWhenTheyCanNotBeRead(t *testing.T) {
 	}
 }
 
+// Each save sends one field. The second one starts while the first has read and
+// not written.
+func TestTwoAlertSavesAtOnceBothStay(t *testing.T) {
+	srv, db := newTestServer(t)
+	save := func(body any) {
+		if w := do(t, srv, http.MethodPut, "/v1/alerts/settings", body); w.Code != http.StatusOK {
+			t.Errorf("save %v: %d %s", body, w.Code, w.Body)
+		}
+	}
+	done := make(chan struct{})
+	srv.Store = &duringRead{db, func() {
+		go func() {
+			defer close(done)
+			save(map[string]any{"alert_webhook_url": "https://hooks.example/x"})
+		}()
+		select {
+		case <-done:
+		case <-time.After(200 * time.Millisecond):
+		}
+	}}
+	save(map[string]any{"alert_reject_pct": 20})
+	<-done
+	if th, err := srv.AlertThresholds(t.Context()); err != nil || th.WebhookURL != "https://hooks.example/x" || th.RejectPct != 20 {
+		t.Errorf("after two saves at once: %+v, %v", th, err)
+	}
+}
+
+// A client that sends its body slowly does not hold up the save of another.
+func TestASlowAlertSaveHoldsUpNoOther(t *testing.T) {
+	srv, _ := newTestServer(t)
+	save := func(body io.ReadCloser) {
+		defer body.Close()
+		req := httptest.NewRequest(http.MethodPut, "/v1/alerts/settings", body)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Falcon-Token", "secret")
+		w := httptest.NewRecorder()
+		if srv.Handler().ServeHTTP(w, req); w.Code != http.StatusOK {
+			t.Errorf("save: %d %s", w.Code, w.Body)
+		}
+	}
+	body, client := io.Pipe()
+	slow, quick := make(chan struct{}), make(chan struct{})
+	go func() { defer close(slow); save(body) }()
+	_, _ = io.WriteString(client, `{"alert_reject_pct":`) // returns when the save reads it
+	go func() { defer close(quick); save(io.NopCloser(strings.NewReader(`{"alert_min_calls":7}`))) }()
+	select {
+	case <-quick:
+	case <-time.After(5 * time.Second):
+		t.Error("a save waits for the body of another")
+	}
+	_, _ = io.WriteString(client, `20}`)
+	<-slow
+	<-quick
+	if th, err := srv.AlertThresholds(t.Context()); err != nil || th.MinCalls != 7 || th.RejectPct != 20 {
+		t.Errorf("after both saves: %+v, %v", th, err)
+	}
+}
+
 func TestTracebackPackCarriesEventsAndRawSIP(t *testing.T) {
 	srv, db := newTestServer(t)
 	ctx := context.Background()

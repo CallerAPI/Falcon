@@ -89,6 +89,16 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAlertSettings(w http.ResponseWriter, r *http.Request) {
+	var body json.RawMessage
+	if r.Method == http.MethodPut || r.Method == http.MethodPost {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+		// One save at a time, and only after its body is here.
+		s.saveMu.Lock()
+		defer s.saveMu.Unlock()
+	}
 	th, err := s.AlertThresholds(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -98,7 +108,7 @@ func (s *Server) handleAlertSettings(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"settings": th, "defaults": alerts.Defaults()})
 	case http.MethodPut, http.MethodPost:
-		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&th); err != nil {
+		if err := json.Unmarshal(body, &th); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 			return
 		}
