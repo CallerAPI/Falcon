@@ -1182,7 +1182,7 @@ All endpoints take the token. Ranges are `range=15m|1h|6h|24h|7d|30d` or
 | `GET /v1/settings`, `PUT /v1/settings` | Runtime settings: `mode`, `fas_mode`, `fcc_mode`, retention, raw SIP retention, recording retention, bridge sampling, and the three score levels. Telemetry is not a runtime setting. |
 | `GET /v1/alerts`, `GET|PUT /v1/alerts/settings`, `POST /v1/alerts/test` | Fired alerts, webhook and thresholds, a test message. |
 | `GET /v1/audit` | Who changed what. |
-| `GET /v1/traceback.zip?spc=|number=|ip=|fingerprint=` | The traceback pack. |
+| `GET /v1/traceback.zip?case=|spc=|number=|ip=|fingerprint=` | The traceback pack. |
 | `POST /v1/outcome` | How a call ended: `call_id`, `answered`, `duration_s`, `hangup_cause`. |
 | `POST /v1/audio?call_id=` | A sampled call as WAV (body or multipart `audio`). A stereo file keeps the caller left and the callee right. |
 | `POST /v1/voice/transcript` | A transcript a switch made itself, joined to the event by `call_id`. |
@@ -1425,7 +1425,13 @@ signer certificate chains still in the verifier cache under
 `certificates/`, `summary.json`, and a `README.txt` that explains every
 column. Threats, Signers has a `Traceback` button per signer, and the call
 view has one for the calling number. `number=` can hold several forms of a
-number with commas between them. The export is written to the audit log.
+number with commas between them. Write the country code. Brackets, dashes, and
+a plus that is not written as `%2B` are fine. The export is written to the
+audit log.
+
+A traceback case has its own pack, `case=` with the id of the case. A pack
+stops at the newest 5,000 calls, and `truncated` in `summary.json` is then
+true. The calls that the case found are in its pack also when they are older.
 
 ## Storage
 

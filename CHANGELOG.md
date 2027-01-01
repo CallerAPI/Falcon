@@ -313,8 +313,16 @@ Fixed
   the Overview says to look at the INVITE before you send the answer.
 - The traceback pack answers with an error when the search fails. Before, it was
   an empty pack.
+- The pack of a traceback case holds the calls that the case found, also when
+  the number has more than 5,000 calls in the window. Before, the pack stopped at
+  the newest 5,000, so the INVITE of the call in the answer could be missing. It
+  was also missing when that call came exactly at the end of the window. The
+  answer was right. `pack_url` is now `/v1/traceback.zip?case=` with the id of
+  the case. A link with `number=`, `from`, and `to` still works.
 - `number=` of `/v1/events` and of the traceback pack takes a number that is
-  typed with spaces. Before, it looked for each part as a number of its own.
+  typed with spaces. Before, it looked for each part as a number of its own. It
+  also takes brackets, dashes, and a plus that is not written as `%2B` in the
+  link. Before, these found no calls, and the pack was empty.
 - `PUT /v1/alerts/settings` refuses an `alert_customer_reject_pct` below 0 or
   above 100000, like the other limits. Before, a negative value turned the
   customer alert off without an error. To turn it off, set 0. If a negative

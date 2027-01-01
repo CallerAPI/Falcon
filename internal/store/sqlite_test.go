@@ -111,7 +111,8 @@ func TestDirectionFilter(t *testing.T) {
 }
 
 // The number filter takes the forms of a number. A comma too many or a space
-// after one does not add the calls without a number or lose a form.
+// after one does not add the calls without a number or lose a form. A number
+// typed by a person, or with a plus that arrived as a space, is found too.
 func TestNumberFilter(t *testing.T) {
 	s, err := OpenSQLite(filepath.Join(t.TempDir(), "falcon.db"))
 	if err != nil {
@@ -137,6 +138,10 @@ func TestNumberFilter(t *testing.T) {
 		"+13125550188, +3125550188,": 2,
 		"+13125550188,,":             1,
 		"+1 312 555 0188":            1,
+		" 13125550188":               1,
+		"1 (312) 555-0188":           1,
+		"3125550188":                 1,
+		"()":                         0,
 		",":                          0,
 		" ":                          0,
 	} {

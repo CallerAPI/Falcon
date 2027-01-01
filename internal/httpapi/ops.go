@@ -10,12 +10,14 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/callerapi/falcon/internal/alerts"
 	"github.com/callerapi/falcon/internal/store"
+	"github.com/callerapi/falcon/internal/traceback"
 )
 
 const kvAlertSettings = "alert_settings"
@@ -151,18 +153,37 @@ func (s *Server) handleAlertTest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sent": true})
 }
 
+// packLimit is how many calls a pack takes from the window, the newest first. A
+// test lowers it.
+var packLimit = 5000
+
 // handleTraceback builds the pack a traceback request asks for: every
 // matching event as CSV and JSON, each raw INVITE as a file, the signer
 // certificate chains that are still cached, and a README that explains the
-// fields. Local data, unredacted: it is the operator's own record.
+// fields. case= is the pack of a traceback case, with each call the case found.
+// Local data, unredacted: it is the operator's own record.
 func (s *Server) handleTraceback(w http.ResponseWriter, r *http.Request) {
 	f := filterFrom(r)
+	var found []int64
+	if id, _ := strconv.ParseInt(r.URL.Query().Get("case"), 10, 64); id > 0 {
+		c, ok, err := s.Store.Traceback(r.Context(), id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no traceback with that id"})
+			return
+		}
+		window := time.Duration(c.WindowS) * time.Second
+		f = store.Filter{Number: strings.Join(traceback.Variants(c.From), ","), From: c.CallAt.Add(-window), To: c.CallAt.Add(window)}
+		found = c.EventIDs
+	}
 	if f.SPC == "" && f.Number == "" && f.IP == "" && f.Fingerprint == "" && f.Provider == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "give at least one of spc, number, ip, fingerprint, provider"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "give at least one of case, spc, number, ip, fingerprint, provider"})
 		return
 	}
 	f.Limit = 500
-	const maxEvents = 5000
 
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -173,54 +194,60 @@ func (s *Server) handleTraceback(w http.ResponseWriter, r *http.Request) {
 	_ = cw.Write([]string{"event_id", "received_at_utc", "action", "risk_score", "calling_number", "called_number", "source_ip", "source_provider", "attestation", "verstat", "signer_spc", "signer_name", "fingerprint", "user_agent", "call_id", "switch", "reasons", "x5u"})
 	var all []store.Event
 	x5us := map[string]string{}
-	for len(all) < maxEvents {
+	for len(all) < packLimit {
 		events, err := s.Store.Query(r.Context(), f)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		if len(events) == 0 {
-			break
-		}
-		for _, ev := range events {
-			full, err := s.Store.Get(r.Context(), ev.ID)
-			if err == nil {
-				ev = full
-			}
-			x5u := ""
-			if len(ev.Shaken) > 0 {
-				var sh struct {
-					X5U string `json:"x5u"`
-				}
-				if json.Unmarshal(ev.Shaken, &sh) == nil {
-					x5u = sh.X5U
-				}
-			}
-			if x5u != "" && ev.SignerSPC != "" {
-				x5us[ev.SignerSPC] = x5u
-			}
-			codes := make([]string, 0, len(ev.Reasons))
-			for _, rs := range ev.Reasons {
-				codes = append(codes, rs.Code)
-			}
-			_ = cw.Write([]string{
-				strconv.FormatInt(ev.ID, 10), ev.ReceivedAt.UTC().Format(time.RFC3339Nano), string(ev.Action), strconv.Itoa(ev.RiskScore),
-				csvFormulaSafe(ev.From), csvFormulaSafe(ev.To), csvFormulaSafe(ev.SourceIP), csvFormulaSafe(ev.Provider),
-				csvFormulaSafe(ev.Attest), csvFormulaSafe(ev.Verstat), csvFormulaSafe(ev.SignerSPC), csvFormulaSafe(ev.SignerName),
-				csvFormulaSafe(ev.Fingerprint), csvFormulaSafe(ev.UserAgent), csvFormulaSafe(ev.CallID), csvFormulaSafe(ev.Switch),
-				strings.Join(codes, "|"), csvFormulaSafe(x5u),
-			})
-			if ev.RawSIP != "" {
-				fw, _ := zw.Create(fmt.Sprintf("sip/%d.sip", ev.ID))
-				_, _ = io.WriteString(fw, ev.RawSIP)
-			}
-			ev.RawSIP = ""
-			all = append(all, ev)
-		}
-		f.BeforeID = events[len(events)-1].ID
+		all = append(all, events...)
 		if len(events) < f.Limit {
 			break
 		}
+		f.BeforeID = events[len(events)-1].ID
+	}
+	// The limit keeps the newest calls. The answer of a case can name an older one.
+	for _, id := range found {
+		if !slices.ContainsFunc(all, func(ev store.Event) bool { return ev.ID == id }) {
+			if ev, err := s.Store.Get(r.Context(), id); err == nil {
+				all = append(all, ev)
+			}
+		}
+	}
+	for i, ev := range all {
+		full, err := s.Store.Get(r.Context(), ev.ID)
+		if err == nil {
+			ev = full
+		}
+		x5u := ""
+		if len(ev.Shaken) > 0 {
+			var sh struct {
+				X5U string `json:"x5u"`
+			}
+			if json.Unmarshal(ev.Shaken, &sh) == nil {
+				x5u = sh.X5U
+			}
+		}
+		if x5u != "" && ev.SignerSPC != "" {
+			x5us[ev.SignerSPC] = x5u
+		}
+		codes := make([]string, 0, len(ev.Reasons))
+		for _, rs := range ev.Reasons {
+			codes = append(codes, rs.Code)
+		}
+		_ = cw.Write([]string{
+			strconv.FormatInt(ev.ID, 10), ev.ReceivedAt.UTC().Format(time.RFC3339Nano), string(ev.Action), strconv.Itoa(ev.RiskScore),
+			csvFormulaSafe(ev.From), csvFormulaSafe(ev.To), csvFormulaSafe(ev.SourceIP), csvFormulaSafe(ev.Provider),
+			csvFormulaSafe(ev.Attest), csvFormulaSafe(ev.Verstat), csvFormulaSafe(ev.SignerSPC), csvFormulaSafe(ev.SignerName),
+			csvFormulaSafe(ev.Fingerprint), csvFormulaSafe(ev.UserAgent), csvFormulaSafe(ev.CallID), csvFormulaSafe(ev.Switch),
+			strings.Join(codes, "|"), csvFormulaSafe(x5u),
+		})
+		if ev.RawSIP != "" {
+			fw, _ := zw.Create(fmt.Sprintf("sip/%d.sip", ev.ID))
+			_, _ = io.WriteString(fw, ev.RawSIP)
+		}
+		ev.RawSIP = ""
+		all[i] = ev
 	}
 	cw.Flush()
 	fw, _ := zw.Create("events.csv")
@@ -245,7 +272,7 @@ func (s *Server) handleTraceback(w http.ResponseWriter, r *http.Request) {
 		"install_id":        s.InstallID,
 		"filter":            map[string]any{"spc": f.SPC, "number": f.Number, "ip": f.IP, "fingerprint": f.Fingerprint, "provider": f.Provider, "from": f.From, "to": f.To},
 		"events":            len(all),
-		"truncated":         len(all) >= maxEvents,
+		"truncated":         len(all) >= packLimit,
 		"signer_x5u":        x5us,
 		"certificate_files": certs,
 	}

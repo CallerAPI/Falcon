@@ -19,6 +19,7 @@ import (
 
 	"github.com/callerapi/falcon/internal/lists"
 	"github.com/callerapi/falcon/internal/score"
+	"github.com/callerapi/falcon/internal/sipmsg"
 
 	"modernc.org/sqlite"
 )
@@ -486,6 +487,12 @@ func whereFor(f Filter) ([]string, []any) {
 	if f.Number != "" {
 		// An empty form would find the calls that have no number.
 		forms := strings.FieldsFunc(strings.ReplaceAll(f.Number, " ", ""), func(r rune) bool { return r == ',' })
+		for _, v := range forms {
+			// A plus in a link arrives as a space, and a person types brackets.
+			if n := sipmsg.NormalizeE164(v); n != "" && n != v {
+				forms = append(forms, n)
+			}
+		}
 		in := " IN (" + placeholders(len(forms)) + ")"
 		where = append(where, "(from_num"+in+" OR to_num"+in+")")
 		for _, v := range append(forms, forms...) {

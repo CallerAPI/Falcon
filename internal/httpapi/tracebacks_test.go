@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/callerapi/falcon/internal/compliance"
 	"github.com/callerapi/falcon/internal/sipmsg"
 	"github.com/callerapi/falcon/internal/store"
+	"github.com/callerapi/falcon/internal/traceback"
 )
 
 func inviteTo(from, to, callID string) string {
@@ -61,7 +63,7 @@ func TestTracebackFindsTheCallAndNamesTheUpstream(t *testing.T) {
 	if got := c.DueAt.Sub(c.RequestedAt); got != 24*time.Hour {
 		t.Fatalf("clock %s", got)
 	}
-	if !strings.Contains(c.PackURL, "/v1/traceback.zip?number=") {
+	if c.PackURL != "/v1/traceback.zip?case="+jsonID(c.ID) {
 		t.Fatalf("pack url %q", c.PackURL)
 	}
 
@@ -139,46 +141,100 @@ func TestTracebackFindsEachFormOfANumber(t *testing.T) {
 		if _, logged, _ := strings.Cut(got.Answer, "Our call log shows "); !strings.HasPrefix(logged, c.logged) || c.logged == "" && logged != "" {
 			t.Errorf("%s to %s, asked as %s, want the log to show %q:\n%s", c.from, c.to, c.ask, c.logged, got.Answer)
 		}
-		var list struct {
-			Data []tracebackView `json:"data"`
+		overview := do(t, srv, http.MethodGet, "/v1/overview?range=24h", nil).Body.String()
+		if strings.Contains(overview, "Look at the INVITE before you send the answer.") != (c.logged != "") {
+			t.Errorf("%s to %s, asked as %s: the Overview is wrong about the INVITE", c.from, c.to, c.ask)
 		}
-		_ = json.Unmarshal(do(t, srv, http.MethodGet, "/v1/tracebacks", nil).Body.Bytes(), &list)
-		w = do(t, srv, http.MethodGet, list.Data[0].PackURL, nil)
-		zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
-		if err != nil {
+		if calls := packCalls(t, srv, got.ID); len(calls) != 3 {
+			t.Errorf("%s to %s, asked as %s: %d calls in the pack, want 3", c.from, c.to, c.ask, len(calls))
+		}
+	}
+}
+
+// packCalls opens the link of a case in the list and returns the ids of the
+// INVITEs in the pack.
+func packCalls(t *testing.T, srv *Server, id int64) map[string]bool {
+	t.Helper()
+	var list struct {
+		Data []tracebackView `json:"data"`
+	}
+	_ = json.Unmarshal(do(t, srv, http.MethodGet, "/v1/tracebacks", nil).Body.Bytes(), &list)
+	i := slices.IndexFunc(list.Data, func(c tracebackView) bool { return c.ID == id })
+	w := do(t, srv, http.MethodGet, list.Data[i].PackURL, nil)
+	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]bool{}
+	for _, f := range zr.File {
+		if name, ok := strings.CutPrefix(f.Name, "sip/"); ok {
+			if calls[name] {
+				t.Errorf("%s is in the pack twice", name)
+			}
+			calls[name] = true
+		}
+	}
+	return calls
+}
+
+// A pack stops at the newest calls of the window. The calls that the case
+// found are in it too, also when they came in the last second of the window.
+func TestTracebackPackHoldsTheCallsOfTheCase(t *testing.T) {
+	const from = "+13125550188"
+	srv, db := newTestServer(t)
+	defer func(n int) { packLimit = n }(packLimit)
+	packLimit = 1000
+	first := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	for i := range 1100 {
+		if _, err := db.Insert(t.Context(), store.Event{ReceivedAt: first.Add(time.Duration(i) * 100 * time.Millisecond), From: from, RawSIP: "INVITE"}); err != nil {
 			t.Fatal(err)
 		}
-		calls := 0
-		for _, f := range zr.File {
-			if strings.HasPrefix(f.Name, "sip/") {
-				calls++
+	}
+	for _, c := range []struct {
+		at          time.Time
+		found, pack int
+	}{{first, 50, 1050}, {first.Add(-traceback.DefaultWindow), 10, 10}} {
+		w := do(t, srv, http.MethodPost, "/v1/tracebacks", map[string]any{"from": from, "call_at": c.at.Format(time.RFC3339)})
+		var got tracebackView
+		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		calls := packCalls(t, srv, got.ID)
+		if len(got.Calls) != c.found || len(calls) != c.pack {
+			t.Errorf("%d calls found and %d in the pack, want %d and %d", len(got.Calls), len(calls), c.found, c.pack)
+		}
+		for _, ev := range got.Calls {
+			if !calls[jsonID(ev.ID)+".sip"] {
+				t.Errorf("call %d of the case is not in the pack", ev.ID)
 			}
 		}
-		if calls != 3 {
-			t.Errorf("%s to %s, asked as %s: %d calls in the pack, want 3", c.from, c.to, c.ask, calls)
-		}
+	}
+	if w := do(t, srv, http.MethodGet, "/v1/traceback.zip?case=99", nil); w.Code != http.StatusNotFound {
+		t.Errorf("no such case: %d", w.Code)
 	}
 }
 
 // A caller can make more calls in the window than Falcon lists. The answer
 // still names the call nearest to the time of the request.
 func TestTracebackNamesTheNearestOfManyCalls(t *testing.T) {
-	const from = "+13125550188"
+	const from, to = "+13125550188", "+14155550123"
 	srv, db := newTestServer(t)
 	first := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	for i := range 121 {
-		ev := store.Event{ReceivedAt: first.Add(time.Duration(i) * 4 * time.Second), From: from, To: fmt.Sprintf("+1415555%04d", i), SourceIP: fmt.Sprintf("198.51.100.%d", i), CallID: fmt.Sprintf("call-%d", i)}
+		ev := store.Event{ReceivedAt: first.Add(time.Duration(i) * 4 * time.Second), From: from, To: to, SourceIP: fmt.Sprintf("198.51.100.%d", i), CallID: fmt.Sprintf("call-%d", i)}
 		if _, err := db.Insert(t.Context(), ev); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, i := range []int{0, 60, 120} {
-		at := first.Add(time.Duration(i) * 4 * time.Second)
-		w := do(t, srv, http.MethodPost, "/v1/tracebacks", map[string]any{"from": from, "call_at": at.Format(time.RFC3339)})
-		var got tracebackView
-		_ = json.Unmarshal(w.Body.Bytes(), &got)
-		if len(got.Calls) != 50 || got.Calls[0].CallID != fmt.Sprintf("call-%d", i) || !strings.Contains(got.Answer, fmt.Sprintf("from address 198.51.100.%d.", i)) {
-			t.Errorf("request for call %d, %d calls listed:\n%s", i, len(got.Calls), got.Answer)
+		for _, asked := range []string{"", to} {
+			for _, late := range []time.Duration{0, time.Second} {
+				at := first.Add(time.Duration(i)*4*time.Second + late)
+				w := do(t, srv, http.MethodPost, "/v1/tracebacks", map[string]any{"from": from, "to": asked, "call_at": at.Format(time.RFC3339)})
+				var got tracebackView
+				_ = json.Unmarshal(w.Body.Bytes(), &got)
+				if len(got.Calls) != 50 || got.Calls[0].CallID != fmt.Sprintf("call-%d", i) || !strings.Contains(got.Answer, fmt.Sprintf("from address 198.51.100.%d.", i)) {
+					t.Errorf("request %s after call %d, called number %q, %d calls listed:\n%s", late, i, asked, len(got.Calls), got.Answer)
+				}
+			}
 		}
 	}
 }

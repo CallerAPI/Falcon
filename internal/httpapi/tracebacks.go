@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -48,9 +47,7 @@ func (s *Server) tracebackView(c store.TracebackCase, calls []store.Event) trace
 	for _, ev := range calls {
 		v.Calls = append(v.Calls, brief(ev))
 	}
-	window := time.Duration(c.WindowS) * time.Second
-	v.PackURL = "/v1/traceback.zip?number=" + url.QueryEscape(strings.Join(traceback.Variants(c.From), ",")) +
-		"&from=" + url.QueryEscape(c.CallAt.Add(-window).Format(time.RFC3339)) + "&to=" + url.QueryEscape(c.CallAt.Add(window).Format(time.RFC3339))
+	v.PackURL = "/v1/traceback.zip?case=" + strconv.FormatInt(c.ID, 10)
 	return v
 }
 
