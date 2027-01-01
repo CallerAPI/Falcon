@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,8 +44,8 @@ func TestAuditRecordsMutationsWithActor(t *testing.T) {
 
 func TestAlertSettingsRoundTripAndTest(t *testing.T) {
 	srv, _ := newTestServer(t)
-	var hits int
-	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	var hits atomic.Int32
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
 	defer hook.Close()
 	srv.Alerts = &alerts.Watcher{Sources: alerts.Sources{Store: srv.Store, Thresholds: srv.AlertThresholds}}
 
@@ -56,8 +57,8 @@ func TestAlertSettingsRoundTripAndTest(t *testing.T) {
 	if th.WebhookURL != hook.URL || th.SignerRejectPct != 40 || th.MinCalls != alerts.Defaults().MinCalls {
 		t.Fatalf("thresholds: %+v", th)
 	}
-	if w := do(t, srv, http.MethodPost, "/v1/alerts/test", nil); w.Code != 200 || hits != 1 {
-		t.Fatalf("test alert: %d hits=%d %s", w.Code, hits, w.Body.String())
+	if w := do(t, srv, http.MethodPost, "/v1/alerts/test", nil); w.Code != 200 || hits.Load() != 1 {
+		t.Fatalf("test alert: %d hits=%d %s", w.Code, hits.Load(), w.Body.String())
 	}
 	if w := do(t, srv, http.MethodPut, "/v1/alerts/settings", map[string]any{"alert_webhook_url": "ftp://x"}); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad scheme accepted: %d", w.Code)

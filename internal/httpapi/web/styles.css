@@ -68,8 +68,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .main { min-width: 0; display: flex; flex-direction: column; }
 .topbar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 60px; padding: 0 28px; background: rgba(11, 12, 17, 0.88); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
 .topbar h1 { margin: 0; font-size: 17px; font-weight: 600; }
-.topbar-tools { display: flex; align-items: center; gap: 10px; }
-.search input { width: 300px; max-width: 34vw; height: 34px; padding: 0 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.topbar-tools { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.search { width: 300px; min-width: 0; }
+.search input { width: 100%; height: 34px; padding: 0 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .search input::placeholder { color: var(--faint); }
 .search input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
 .view { width: 100%; max-width: 1320px; margin: 0 auto; padding: 24px 28px 96px; display: flex; flex-direction: column; gap: 18px; outline: none; }
@@ -343,7 +344,6 @@ pre { margin: 12px 0 0; white-space: pre-wrap; word-break: break-word; backgroun
   .topbar-tools { display: contents; }
   .topbar .seg, .topbar #askBtn { order: 2; }
   .search { order: 3; flex: 1 1 100%; }
-  .search input { width: 100%; max-width: none; }
   .view { padding: 16px 14px 80px; }
   .status { flex-direction: column; align-items: flex-start; }
   .status-tags { justify-content: flex-start; }

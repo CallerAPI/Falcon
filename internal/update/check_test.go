@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/callerapi/falcon/internal/alerts"
@@ -24,9 +25,9 @@ func TestNewer(t *testing.T) {
 }
 
 func TestReleaseCheckAlertsOnceAndIgnoresDev(t *testing.T) {
-	hits := 0
+	var hits, devHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
+		hits.Add(1)
 		if r.Header.Get("User-Agent") != "falcon/1.0.0" {
 			t.Errorf("user agent %s", r.Header.Get("User-Agent"))
 		}
@@ -61,16 +62,15 @@ func TestReleaseCheckAlertsOnceAndIgnoresDev(t *testing.T) {
 	if len(rows) != 1 || rows[0].Key != "release:1.2.0" {
 		t.Fatalf("alerts %+v", rows)
 	}
-	if hits != 2 {
-		t.Fatalf("hits %d", hits)
+	if n := hits.Load(); n != 2 {
+		t.Fatalf("hits %d", n)
 	}
 
-	devHits := 0
-	devSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { devHits++ }))
+	devSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { devHits.Add(1) }))
 	defer devSrv.Close()
 	(&Checker{Version: "dev", URL: devSrv.URL, HTTP: devSrv.Client()}).Run(context.Background())
-	if devHits != 0 {
-		t.Fatalf("dev build contacted the release server %d times", devHits)
+	if n := devHits.Load(); n != 0 {
+		t.Fatalf("dev build contacted the release server %d times", n)
 	}
 }
 

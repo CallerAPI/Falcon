@@ -34,7 +34,7 @@
   }
   async function api(path, opts) {
     opts = opts || {};
-    const init = { method: opts.method || "GET", headers: headers(opts.body !== undefined ? { "Content-Type": "application/json" } : {}) };
+    const init = { signal: opts.signal, method: opts.method || "GET", headers: headers(opts.body !== undefined ? { "Content-Type": "application/json" } : {}) };
     if (opts.body !== undefined) init.body = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
     return answer(await fetch(path, init));
   }
@@ -470,7 +470,7 @@
       if (cache[key]) this.paint(cache[key].data, true);
       this.load(true);
     },
-    unmount() { liveOff(this.onLive); },
+    unmount() { liveOff(this.onLive); this.stop(); },
     rangeChanged() { this.load(true); },
     searchChanged() { history.replaceState(null, "", "#calls" + this.hashQuery()); this.load(true); },
     paintChips() { $$("#callChips [data-f]").forEach((b) => b.classList.toggle("on", b.dataset.f === this.filter)); },
@@ -492,27 +492,32 @@
       if (before) p.set("before", String(before));
       return "/v1/events?" + p.toString();
     },
+    // Falcon reads one list at a time, so a list that nobody waits for is stopped.
+    stop() { if (this.loading) this.loading.abort(); this.loading = null; },
     async load(reset) {
-      if (this.loading) return;
-      this.loading = true;
+      if (this.loading && !reset) return;
+      this.stop();
+      const mine = this.loading = new AbortController();
+      this.came = [];
       try {
-        const res = await get(this.query(reset ? 0 : this.next));
-        const rows = res.data || [];
+        const res = await api(this.query(reset ? 0 : this.next), { signal: mine.signal });
+        if (this.loading !== mine) return;
+        const data = res.data || [];
         this.next = res.next_before || 0;
         if (reset) {
-          this.rows = rows;
+          // The stream was faster than the list with these.
+          const rows = this.came.filter((r) => !data.length || r.id > data[0].id).concat(data);
           remember("calls:" + this.cacheKey(), { data: rows });
-          this.paint(rows, true);
+          this.paint(rows);
         } else {
-          this.rows = this.rows.concat(rows);
-          $("#callRows").insertAdjacentHTML("beforeend", rows.map((r) => this.row(r)).join(""));
+          $("#callRows").insertAdjacentHTML("beforeend", data.map((r) => this.row(r)).join(""));
           $("#callRows").__html = null;
         }
-        $("#moreBtn").hidden = rows.length < 60;
+        $("#moreBtn").hidden = data.length < 60;
       } catch (e) {
-        toast(e.message, "bad");
+        if (this.loading === mine) toast(e.message, "bad");
       } finally {
-        this.loading = false;
+        if (this.loading === mine) this.loading = null;
       }
     },
     paint(rows) {
@@ -552,7 +557,7 @@
       if ($(".empty", box)) box.innerHTML = "";
       box.insertAdjacentHTML("afterbegin", this.row(msg, true));
       box.__html = null;
-      this.rows = [msg].concat(this.rows || []);
+      if (this.loading) this.came.unshift(msg);
     },
   };
 
@@ -576,10 +581,11 @@
     },
     async refresh() {
       const id = this.id;
-      if (!id || (this.audio && !this.audio.paused)) return;
+      if (!id) return;
       try {
         const ev = await get("/v1/events/" + id);
         // Drawing a call again takes its recording back to the start.
+        if (this.audio && !this.audio.paused) return;
         if (this.id === id && JSON.stringify(ev) !== JSON.stringify(this.ev)) this.render(ev);
       } catch (e) { /* keep what is on screen */ }
     },
@@ -694,6 +700,7 @@
       });
       audio.addEventListener("play", () => { btn.innerHTML = "&#10074;&#10074;"; btn.setAttribute("aria-label", "Pause"); });
       audio.addEventListener("pause", () => { btn.innerHTML = "&#9654;"; btn.setAttribute("aria-label", "Play"); });
+      audio.addEventListener("ended", () => this.refresh()); // what came while it played
       audio.addEventListener("error", () => { $(".player").insertAdjacentHTML("beforeend", '<p class="small" style="color:#fca5a5;margin:0">The recording is gone. Recordings are kept for the days set in Settings.</p>'); btn.disabled = true; });
       btn.onclick = () => { if (audio.paused) audio.play(); else audio.pause(); };
       bar.onclick = (e) => { const r = bar.getBoundingClientRect(); audio.currentTime = ((e.clientX - r.left) / r.width) * total(); };

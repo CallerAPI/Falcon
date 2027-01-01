@@ -225,6 +225,15 @@ Fixed
   page. Before, you had to open the call again to see it.
 - A call stands once in the list of calls. Before, it could stand there twice
   when the live stream was slower than the list.
+- A call that comes in while the list of calls loads stays in the list. Before,
+  it was gone until the next load.
+- The list of calls follows the last filter and the last search. Before, it
+  ignored a click or a search while it was loading, so it could show the calls
+  of the filter or the number before.
+- A recording that you start at the moment its transcript gets ready plays on.
+  The transcript shows at the end of the recording.
+- The bar at the top fits in windows from 821 to 960 px wide. Before, the time
+  range and `Ask Falcon` could be cut off.
 - Number check: every import costs 1 credit per number, also for a number that
   you imported before. The page said that only new numbers cost a credit. Now
   it says the same as the README. The price did not change.
