@@ -1264,7 +1264,7 @@ func (s *SQLite) FleetActivity(ctx context.Context, since time.Time, excludePeer
 		limit = 5000
 	}
 	q := `
-SELECT from_num, COUNT(*), COUNT(DISTINCT to_num),
+SELECT from_num, COUNT(*), COUNT(DISTINCT NULLIF(to_num, '')),
   COUNT(answered), COALESCE(SUM(answered), 0),
   COALESCE(SUM(CASE WHEN answered = 1 THEN duration_s ELSE 0 END), 0),
   COALESCE(SUM(honeypot), 0)

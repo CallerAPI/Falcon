@@ -1442,6 +1442,10 @@ decision stays. Both are editable at runtime from Settings or
 `PUT /v1/settings`. `FALCON_STORE_RAW_SIP=false` never writes raw SIP.
 Recordings have their own window, described under the call bridge.
 
+At 200 calls per second, give Falcon 512 MB of memory or more, page cache
+included. With 256 MB the alert check took 18 to 21 seconds in our test and read
+about 1 GB from the disk each time, once large customers had rejected calls.
+
 If you set S3 variables, Falcon writes JSONL objects to your bucket. That path
 is your storage. Set `FALCON_S3_REGION` to the region of the bucket, such as
 `us-east-1`. The default is `auto`, and a server that expects another region

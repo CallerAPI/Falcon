@@ -1209,13 +1209,14 @@
       $("#setAlerts").innerHTML = '<div class="card-head"><h2>Alerts</h2><span class="hint">Slack or any JSON webhook</span></div>' +
         '<form id="alertForm" class="stack" style="gap:12px"><label class="field">Webhook URL<input name="alert_webhook_url" type="url" placeholder="https://hooks.slack.com/services/..." value="' + esc(th.alert_webhook_url || "") + '"></label>' +
         '<div class="form-row" style="grid-template-columns:repeat(2, minmax(0,1fr))"><label class="field">Page when blocks pass (%)<input name="alert_reject_pct" type="number" min="0" max="100" value="' + esc(th.alert_reject_pct) + '"></label>' +
-        '<label class="field">Page when a signer fails (%)<input name="alert_signer_reject_pct" type="number" min="0" max="100" value="' + esc(th.alert_signer_reject_pct) + '"></label></div>' +
+        '<label class="field">Page when a signer fails (%)<input name="alert_signer_reject_pct" type="number" min="0" max="100" value="' + esc(th.alert_signer_reject_pct) + '"></label>' +
+        '<label class="field">Page when a customer fails (%)<input name="alert_customer_reject_pct" type="number" min="0" max="100" value="' + esc(th.alert_customer_reject_pct) + '"></label></div>' +
         '<div style="display:flex;gap:8px"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" id="alertTest">Send a test</button></div></form>' +
         (list ? '<ul class="reasons" style="margin-top:14px">' + list + "</ul>" : '<p class="muted small" style="margin:14px 0 0">No alerts yet.</p>');
       $("#alertForm").onsubmit = async (e) => {
         e.preventDefault();
         const f = e.target;
-        try { await put("/v1/alerts/settings", Object.assign({}, th, { alert_webhook_url: f.alert_webhook_url.value, alert_reject_pct: Number(f.alert_reject_pct.value), alert_signer_reject_pct: Number(f.alert_signer_reject_pct.value) })); toast("Alerts saved", "ok"); } catch (err) { toast(err.message, "bad"); }
+        try { await put("/v1/alerts/settings", Object.assign({}, th, { alert_webhook_url: f.alert_webhook_url.value, alert_reject_pct: Number(f.alert_reject_pct.value), alert_signer_reject_pct: Number(f.alert_signer_reject_pct.value), alert_customer_reject_pct: Number(f.alert_customer_reject_pct.value) })); toast("Alerts saved", "ok"); } catch (err) { toast(err.message, "bad"); }
       };
       $("#alertTest").onclick = async () => { try { await post("/v1/alerts/test", {}); toast("Test alert sent", "ok"); } catch (err) { toast(err.message, "bad"); } };
     },

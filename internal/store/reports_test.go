@@ -76,9 +76,13 @@ func TestReportsUseTheirOwnConnection(t *testing.T) {
 		"Alerts":        func(ctx context.Context) error { _, err := s.Alerts(ctx, 0); return err },
 		"ComplianceLog": func(ctx context.Context) error { _, err := s.ComplianceLog(ctx, 0); return err },
 	} {
-		if err := soon(report); err != nil {
+		// The connections are taken until the test ends, so a report that waits
+		// fails with any limit. A busy machine needs a long one.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := report(ctx); err != nil {
 			t.Errorf("%s waits: %v", name, err)
 		}
+		cancel()
 	}
 }
 

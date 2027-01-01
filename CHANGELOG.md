@@ -291,7 +291,9 @@ Fixed
   numbers. Check any limit that your platform sets on this field.
 - A call without a called number, such as one to `urn:service:sos`, no longer
   counts as one more called number. That goes for `distinct_callees` in the
-  webhook and for the callers on the Overview and in Threats.
+  webhook and in `GET /v1/customers/{id}`, for the callers on the Overview and
+  in Threats, and for `caller_fanout`, which could come one number early. In a
+  fleet, update the hub too.
 - A traceback request finds a call when the switch sent the calling or the
   called number as ten digits or with `011`, and a call from a number abroad
   that has ten digits. Before, the answer said that there is no record of the
@@ -326,8 +328,8 @@ Fixed
 - `PUT /v1/alerts/settings` refuses an `alert_customer_reject_pct` below 0 or
   above 100000, like the other limits. Before, a negative value turned the
   customer alert off without an error. To turn it off, set 0. If a negative
-  value is saved, alert settings can not be saved until you send
-  `{"alert_customer_reject_pct": 0}` or another valid value.
+  value is saved, alert settings can not be saved until you change it. Settings,
+  Alerts now has a field for it, or send `{"alert_customer_reject_pct": 0}`.
 - The Overview counts signers faster when many certificates have no name. With
   300 such signers and 180,000 calls that took 0.7 to 0.8 seconds, and now 0.3
   to 0.4 in our test. With names nothing changes.

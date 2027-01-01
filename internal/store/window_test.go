@@ -405,6 +405,19 @@ func TestNoCalledNumberIsNoCallee(t *testing.T) {
 	if got, err := s.Suspects(ctx, now, to, "", 5); err != nil || len(got) != 1 || got[0].Destinations != 2 {
 		t.Errorf("suspects: %+v, %v", got, err)
 	}
+	if got, err := s.CallerActivity(ctx, "bad", now); err != nil || got.Calls != 5 || got.DistinctCallees != 2 {
+		t.Errorf("caller: %+v, %v", got, err)
+	}
+	if got, err := s.CustomerActivity(ctx, "bad", now); err != nil || got.Calls != 5 || got.DistinctCallees != 2 {
+		t.Errorf("customer: %+v, %v", got, err)
+	}
+	// A switch adds this count to its own.
+	if got, err := s.FleetActivity(ctx, now, "", 0); err != nil || got["bad"].Calls != 5 || got["bad"].DistinctCallees != 2 {
+		t.Errorf("fleet: %+v, %v", got, err)
+	}
+	if got, err := s.WindowActivity(ctx, now); err != nil || got.Calls != 13 || got.DistinctCallees != 9 {
+		t.Errorf("all calls: %+v, %v", got, err)
+	}
 }
 
 func TestSuspectReasonsKeepTheDirection(t *testing.T) {

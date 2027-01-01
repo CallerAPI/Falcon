@@ -263,7 +263,7 @@ func activity(ctx context.Context, db *sql.DB, col, val string, since time.Time)
 // one more column every INVITE would read the rows of the caller's last hour.
 func activityQueries(col string) (sums, last string) {
 	return `
-SELECT COUNT(*), COUNT(DISTINCT to_num), COUNT(DISTINCT from_num),
+SELECT COUNT(*), COUNT(DISTINCT NULLIF(to_num, '')), COUNT(DISTINCT from_num),
   COUNT(answered), COALESCE(SUM(answered), 0), COALESCE(SUM(CASE WHEN answered = 1 THEN duration_s ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN action = 'reject' THEN 1 ELSE 0 END), 0), COALESCE(SUM(honeypot), 0)
 FROM events WHERE ` + col + ` = ? AND received_unix >= ?`,
@@ -274,7 +274,7 @@ FROM events WHERE ` + col + ` = ? AND received_unix >= ?`,
 func (s *SQLite) WindowActivity(ctx context.Context, since time.Time) (Activity, error) {
 	var a Activity
 	err := s.reports.QueryRowContext(ctx, `
-SELECT COUNT(*), COUNT(DISTINCT to_num), COUNT(DISTINCT from_num),
+SELECT COUNT(*), COUNT(DISTINCT NULLIF(to_num, '')), COUNT(DISTINCT from_num),
   COUNT(answered), COALESCE(SUM(answered), 0), COALESCE(SUM(CASE WHEN answered = 1 THEN duration_s ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN action = 'reject' THEN 1 ELSE 0 END), 0), COALESCE(SUM(honeypot), 0)
 FROM events WHERE received_unix >= ?`, since.Unix()).Scan(
