@@ -357,6 +357,11 @@ Fixed
   many of your calls. When a number has 1,000 calls or more in the hour, Falcon
   now counts them every 10 seconds or less often. Then `caller_fanout` and the
   other four signals of that number do not see its newest calls.
+- The calls of such a number no longer wait each time it is counted again. They
+  get the last count until the new one is there. Before, with a million calls in
+  the hour, they waited for seconds at each count, and the SIP redirect listener
+  had no room for some calls of other numbers. The first count after a start
+  still makes them wait.
 - An alert fires once per hour for each key, also when many calls bring it
   at the same moment or the database is slow. Before, a slow webhook got
   one copy per call.

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/callerapi/falcon/internal/score"
@@ -227,15 +228,18 @@ func (s *SQLite) MarkSampled(ctx context.Context, id int64) error {
 // calls, and again after busyFor or ten times the time of the count. That time
 // grows with the calls, so with a count for each call one number can take all
 // connections from the others.
-const busyCalls = 1000
+const (
+	busyCalls = 1000
+	busyFor   = 10 * time.Second
+)
 
-var busyFor = 10 * time.Second
-
-// busyCount is one such count. a and err are set when done is closed.
+// busyCount is one such count. a and err are set when done is closed. used is
+// set when a call takes it.
 type busyCount struct {
 	done chan struct{}
 	a    Activity
 	err  error
+	used atomic.Bool
 }
 
 // CallerActivity summarises one calling number since a time.
@@ -249,25 +253,40 @@ func (s *SQLite) CallerActivity(ctx context.Context, from string, since time.Tim
 		c := &busyCount{done: make(chan struct{})}
 		if found, ok = s.busy.LoadOrStore(from, c); !ok {
 			// Other calls wait for this count, so it goes on when this call ends.
-			go func() {
-				defer close(c.done)
-				start := time.Now()
-				c.a, c.err = activity(context.WithoutCancel(ctx), s.counts, "from_num", from, since, -1)
-				if c.err != nil {
-					s.busy.Delete(from)
-				} else {
-					time.AfterFunc(max(busyFor, 10*time.Since(start)), func() { s.busy.Delete(from) })
-				}
-			}()
+			go s.countBusy(from, time.Since(since), c)
 		}
 	}
 	c := found.(*busyCount)
+	c.used.Store(true)
 	select {
 	case <-c.done:
 		return c.a, c.err
 	case <-ctx.Done():
 		return Activity{}, ctx.Err()
 	}
+}
+
+// countBusy counts the calls of the last window for c, and again until the
+// number stops calling or has few calls. Only the first count makes calls wait.
+// While a later one runs, they get the last count.
+func (s *SQLite) countBusy(from string, window time.Duration, c *busyCount) {
+	last := c
+	for {
+		start := time.Now()
+		c.a, c.err = activity(context.Background(), s.counts, "from_num", from, start.Add(-window), -1)
+		close(c.done)
+		// The swap fails when ReplaceFile has dropped last.
+		if c.err != nil || c.a.Calls < busyCalls || !s.busy.CompareAndSwap(from, last, c) {
+			break
+		}
+		last = c
+		time.Sleep(max(busyFor, 10*time.Since(start)))
+		if !last.used.Load() {
+			break
+		}
+		c = &busyCount{done: make(chan struct{})}
+	}
+	s.busy.CompareAndDelete(from, last)
 }
 
 // CustomerActivity summarises one customer since a time.

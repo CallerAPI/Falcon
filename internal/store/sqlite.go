@@ -127,6 +127,7 @@ func (s *SQLite) ReplaceFile(src string) error {
 		return err
 	}
 	s.scrubbed.Store(0)
+	s.busy.Clear()
 	return s.migrate()
 }
 
