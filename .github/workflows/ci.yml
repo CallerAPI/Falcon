@@ -18,8 +18,8 @@ jobs:
       - run: gofmt -l . && test -z "$(gofmt -l .)"
       - run: go vet ./...
       # Without a limit go test stops a package after 10 minutes. The slowest is
-      # internal/risk, up to 429 s here in December 2026. When it comes near the
-      # limit, make its tests cheaper before you raise the number.
+      # internal/risk, up to 322 s here in five runs on 1 January 2027. When it
+      # comes near the limit, make its tests cheaper before you raise the number.
       - run: go test -race -timeout 15m ./...
       # Short fuzz passes on the three parsers of hostile input. A crash here
       # is a crash in production.
