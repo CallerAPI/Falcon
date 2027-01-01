@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -296,6 +297,12 @@ func TestReadsUseTheFileAfterReplaceFile(t *testing.T) {
 	if err := other.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// SQLite reads the path as an address, where # % and ? have a meaning.
+	odd := filepath.Join(filepath.Dir(src), "demo #1 %41?.db")
+	if err := os.Rename(src, odd); err != nil {
+		t.Fatal(err)
+	}
+	src = odd
 	ctx, hour := context.Background(), time.Now().Add(-time.Hour)
 	count := func() (int, int) {
 		a, _ := s.CallerActivity(ctx, "caller", hour)

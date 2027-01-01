@@ -169,7 +169,12 @@ Fixed
   redirect mode and on the call bridge. They are stored and the switch gets the
   right answer. Before, such a call could be lost. In redirect mode a call that
   had to be rejected could get `302` over TCP, and got no answer over UDP. A
-  call that comes in after the stop can still get no answer.
+  call that comes in after the stop can still get no answer. The wait is now
+  long enough for a long `FALCON_SIP_TIMEOUT` too. Before, it ended after 3
+  seconds on the bridge and after 10 in redirect mode. The README says how long
+  Docker must wait then.
+- `falcon demo swap` works in a folder with `#` or `%` in its name. Before, a
+  `#` left the demo without calls, and no error said so.
 - A program that reads the database for a long time, such as a backup, no longer
   makes new calls wait up to 5 seconds to be stored, again and again. While it
   reads, `falcon.db-wal` grows, and after a minute the log says so.

@@ -887,7 +887,11 @@ The bridge does not create FAS of its own:
   through to the far end.
 - A call with no audio in either direction for `FALCON_RTP_TIMEOUT` (30s)
   ends. No call lasts longer than `FALCON_BRIDGE_MAX_DURATION` (4h).
-- On shutdown Falcon hangs up both legs of every call it carries.
+- On shutdown Falcon hangs up both legs of every call it carries. It also
+  finishes the calls that it still screens, and so does the redirect
+  listener. That takes up to `FALCON_SIP_TIMEOUT` (2s). Docker kills a
+  container after 10 seconds. With a timeout of more than 5 seconds, set
+  `stop_grace_period` to the timeout plus 10 seconds.
 - After a crash or a kill, Falcon hangs up both legs of every call that
   was up when it starts again. Run it under a supervisor that restarts
   it, such as a Docker restart policy or systemd. Falcon may miss a call

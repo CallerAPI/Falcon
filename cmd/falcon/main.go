@@ -351,10 +351,11 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(shutdown)
 	// The bridge hangs up its calls on both legs before the process exits. The
-	// redirect server answers the calls that it still screens.
+	// redirect server answers the calls that it still screens, which can take
+	// all of SIPTimeout.
 	select {
 	case <-sipDone:
-	case <-time.After(10 * time.Second):
+	case <-time.After(max(10*time.Second, cfg.SIPTimeout+time.Second)):
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,7 +116,7 @@ func (s *SQLite) ReplaceFile(src string) error {
 	err = conn.Raw(func(c any) error {
 		restore, err := c.(interface {
 			NewRestore(string) (*sqlite.Backup, error)
-		}).NewRestore("file:" + src + "?mode=ro&immutable=1")
+		}).NewRestore("file:" + (&url.URL{Path: src}).EscapedPath() + "?mode=ro&immutable=1")
 		if err != nil {
 			return err
 		}

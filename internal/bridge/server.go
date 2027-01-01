@@ -136,7 +136,8 @@ type Server struct {
 }
 
 // setupDrain bounds how long shutdown waits for ringing legs to be
-// cancelled before the SIP stack closes.
+// cancelled before the SIP stack closes. With a long ScreenTimeout it waits
+// longer, for the calls that are still being screened.
 const setupDrain = 3 * time.Second
 
 // tcpTimeout bounds a TCP connect, and a write to a peer that reads nothing.
@@ -311,7 +312,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	go func() { s.setups.Wait(); close(drained) }()
 	select {
 	case <-drained:
-	case <-time.After(setupDrain):
+	case <-time.After(max(setupDrain, s.cfg.ScreenTimeout+time.Second)):
 	}
 	s.closeSockets()
 	_ = s.ua.Close()

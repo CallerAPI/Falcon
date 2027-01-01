@@ -115,6 +115,7 @@ type options struct {
 	mode       string
 	fasMode    string
 	rtpTimeout time.Duration
+	screenTime time.Duration
 	peers      []netip.Prefix
 	carryAll   bool
 	direction  string
@@ -146,6 +147,9 @@ func newHarness(t *testing.T, o options) *harness {
 	if o.rtpTimeout == 0 {
 		o.rtpTimeout = 30 * time.Second
 	}
+	if o.screenTime == 0 {
+		o.screenTime = time.Second
+	}
 	if o.network == "" {
 		o.network = "udp"
 	}
@@ -174,7 +178,7 @@ func newHarness(t *testing.T, o options) *harness {
 	br := newBridge(t, Config{
 		Listen: o.host, Peers: o.peers, MediaIP: mediaIP,
 		RTPPortMin: portBase, RTPPortMax: portBase + 199, MaxCalls: 20,
-		MaxDuration: time.Hour, RTPTimeout: o.rtpTimeout, ScreenTimeout: time.Second,
+		MaxDuration: time.Hour, RTPTimeout: o.rtpTimeout, ScreenTimeout: o.screenTime,
 		RecordingsDir: h.dir, RecordMax: 120, FASHold: 1500 * time.Millisecond, FASMaxRingback: 2 * time.Second,
 		PassStatus: 503, Direction: o.direction, Version: "test", InstallID: "0123456789abcdef",
 	}, h.screen, fakeControls{mode: o.mode, fasMode: o.fasMode, carryAll: o.carryAll, beforeConnect: o.beforeConnect}, h.sink, calls)
@@ -2155,14 +2159,15 @@ func TestRowThatFailedIsWrittenAtTheEndOfTheCall(t *testing.T) {
 }
 
 // Main closes the database when Serve returns. A call that is being screened
-// then must be done, or it is not stored.
+// then must be done, or it is not stored. An operator can allow more time for
+// the screening than setupDrain.
 func TestStopWaitsForACallBeingScreened(t *testing.T) {
-	h := newHarness(t, options{action: score.ActionReject})
+	h := newHarness(t, options{action: score.ActionReject, screenTime: setupDrain + 2*time.Second})
 	screening, goOn := make(chan struct{}), make(chan struct{})
 	h.screen.mu.Lock()
 	h.screen.before = func() { close(screening); <-goOn }
 	h.screen.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	answer := make(chan []int, 1)
 	go func() { _, codes, _ := h.sw.call(ctx, h.bridgeAddr(), 30000); answer <- codes }()
@@ -2171,7 +2176,7 @@ func TestStopWaitsForACallBeingScreened(t *testing.T) {
 	select {
 	case <-h.done:
 		t.Error("Serve returned while a call was being screened")
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(setupDrain + 200*time.Millisecond):
 	}
 	close(goOn)
 	<-h.done
