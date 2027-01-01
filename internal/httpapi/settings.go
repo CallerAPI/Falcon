@@ -80,43 +80,54 @@ func thresholdMap(t score.Thresholds) map[string]int {
 }
 
 // Settings returns the effective values. They are cached for a few
-// seconds because the SIP bridge reads them on every INVITE.
+// seconds because the SIP bridge reads them on every INVITE. A read that
+// fails, as on a call whose time is up, leaves the last good ones in force
+// for all calls, and the next call reads again.
 func (s *Server) Settings(ctx context.Context) Settings {
 	s.settingsMu.Lock()
-	if s.settings != nil && time.Since(s.settingsAt) < settingsTTL {
-		out := *s.settings
-		s.settingsMu.Unlock()
-		return out
+	last, at := s.settings, s.settingsAt
+	s.settingsMu.Unlock()
+	if last != nil && time.Since(at) < settingsTTL {
+		return *last
 	}
-	s.settingsMu.Unlock()
-	out := s.loadSettings(ctx)
-	s.settingsMu.Lock()
-	s.settings, s.settingsAt = &out, time.Now()
-	s.settingsMu.Unlock()
+	out, err := s.loadSettings(ctx)
+	if err == nil {
+		s.keepSettings(out)
+	} else if last != nil {
+		return *last
+	}
 	return out
 }
 
-func (s *Server) forgetSettings() {
+func (s *Server) keepSettings(cur Settings) {
 	s.settingsMu.Lock()
-	s.settings = nil
+	s.settings, s.settingsAt = &cur, time.Now()
 	s.settingsMu.Unlock()
 }
 
-func (s *Server) loadSettings(ctx context.Context) Settings {
+// loadSettings stops at the first value that it can not read.
+func (s *Server) loadSettings(ctx context.Context) (Settings, error) {
 	out := s.defaults()
 	if s.Store == nil {
-		return out
+		return out, nil
 	}
-	if v, _ := s.Store.KVGet(ctx, kvMode); v == config.ModeEnforce || v == config.ModeMonitor {
+	var err error
+	get := func(key string) (v string) {
+		if err == nil {
+			v, err = s.Store.KVGet(ctx, key)
+		}
+		return v
+	}
+	if v := get(kvMode); v == config.ModeEnforce || v == config.ModeMonitor {
 		out.Mode = v
 	}
-	if v, _ := s.Store.KVGet(ctx, kvFASMode); v == config.FASOff || v == config.FASMonitor || v == config.FASEnforce {
+	if v := get(kvFASMode); v == config.FASOff || v == config.FASMonitor || v == config.FASEnforce {
 		out.FASMode = v
 	}
-	if v, _ := s.Store.KVGet(ctx, kvFCCMode); v == config.ModeMonitor || v == config.ModeEnforce {
+	if v := get(kvFCCMode); v == config.ModeMonitor || v == config.ModeEnforce {
 		out.FCCMode = v
 	}
-	if v, _ := s.Store.KVGet(ctx, kvBridgeCarry); v == config.CarrySuspicious || v == config.CarryAll {
+	if v := get(kvBridgeCarry); v == config.CarrySuspicious || v == config.CarryAll {
 		out.BridgeCarry = v
 	}
 	for _, kv := range []struct {
@@ -132,20 +143,11 @@ func (s *Server) loadSettings(ctx context.Context) Settings {
 		{kvChallenge, &out.ChallengeScore},
 		{kvRejectScore, &out.RejectScore},
 	} {
-		if n, ok := kvInt(ctx, s, kv.key); ok {
+		if n, bad := strconv.Atoi(get(kv.key)); bad == nil {
 			*kv.into = n
 		}
 	}
-	return out
-}
-
-func kvInt(ctx context.Context, s *Server, key string) (int, bool) {
-	v, _ := s.Store.KVGet(ctx, key)
-	if v == "" {
-		return 0, false
-	}
-	n, err := strconv.Atoi(v)
-	return n, err == nil
+	return out, err
 }
 
 // Mode is enforce or monitor right now.
@@ -170,12 +172,19 @@ func (s *Server) Sampling(ctx context.Context) (fanoutEvery, cleanEvery int) {
 }
 
 // LoadThresholds applies a dashboard save over the environment defaults.
-func (s *Server) LoadThresholds(ctx context.Context) {
+// Call it before the first call is taken, so that Settings has good values
+// to keep.
+func (s *Server) LoadThresholds(ctx context.Context) error {
 	if s == nil || s.Engine == nil || s.Store == nil {
-		return
+		return nil
 	}
-	st := s.Settings(ctx)
+	st, err := s.loadSettings(ctx)
+	if err != nil {
+		return err
+	}
+	s.keepSettings(st)
 	s.Engine.SetThresholds(score.Thresholds{Flag: st.FlagScore, Challenge: st.ChallengeScore, Reject: st.RejectScore})
+	return nil
 }
 
 // Sharing reports whether telemetry leaves this host. It follows
@@ -278,7 +287,11 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 			return
 		}
-		cur := s.loadSettings(r.Context())
+		cur, err := s.loadSettings(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
 		patch.apply(&cur)
 		if msg := validSettings(cur); msg != "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
@@ -297,7 +310,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		s.forgetSettings()
+		s.keepSettings(cur)
 		if s.Engine != nil {
 			s.Engine.SetThresholds(score.Thresholds{Flag: cur.FlagScore, Challenge: cur.ChallengeScore, Reject: cur.RejectScore})
 		}

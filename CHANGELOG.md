@@ -166,6 +166,15 @@ Fixed
   minute too. If a `falcon janitor` line in your log ends with `context
   deadline exceeded`, expired calls are still in the database, and the first
   clean-up after the upgrade deletes them.
+- What you saved in Settings stays in force when a call runs out of time, for
+  example because CallerAPI is slow and `FALCON_VOICE_FIREWALL` is on. Before,
+  such a call could not read it, and the start values then counted for all calls
+  for 5 seconds, again and again while the calls stayed slow. With monitor mode
+  saved and `FALCON_MODE` at `enforce`, the default, Falcon rejected calls in that
+  time. The saved retention fell back too, so the hourly clean-up could delete
+  calls that you want to keep longer than `FALCON_RETENTION_DAYS`. Falcon now
+  stops at the start when it can not read the saved settings, as it does for the
+  rules.
 - The call bridge stores a hangup of the caller as ended by the caller,
   also when it reads the BYE before the ACK. Before, such a call could be
   stored as ended by Falcon. The far end now gets one BYE for it, not two,

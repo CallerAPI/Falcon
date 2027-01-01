@@ -141,7 +141,9 @@ func TestThresholdsPersistAndApply(t *testing.T) {
 		t.Fatalf("live = %+v", got)
 	}
 	srv.Engine.SetThresholds(score.Thresholds{Flag: 40, Challenge: 60, Reject: 80})
-	srv.LoadThresholds(context.Background())
+	if err := srv.LoadThresholds(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	got = srv.Engine.Thresholds()
 	if got.Flag != 20 || got.Challenge != 45 || got.Reject != 70 {
 		t.Fatalf("reloaded = %+v", got)
@@ -151,6 +153,10 @@ func TestThresholdsPersistAndApply(t *testing.T) {
 	}
 	if got = srv.Engine.Thresholds(); got.Challenge != 45 {
 		t.Fatalf("rejected write changed live set: %+v", got)
+	}
+	srv.Store = &oneBadRead{srv.Store, 0}
+	if err := srv.LoadThresholds(context.Background()); err == nil {
+		t.Fatal("a start without the saved values must fail")
 	}
 }
 

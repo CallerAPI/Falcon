@@ -164,7 +164,9 @@ func main() {
 	if err := api.Init(ctx); err != nil {
 		log.Fatalf("falcon rules: %v", err)
 	}
-	api.LoadThresholds(ctx)
+	if err := api.LoadThresholds(ctx); err != nil {
+		log.Fatalf("falcon settings: %v", err)
+	}
 
 	q := &export.Queue{
 		Store: db,

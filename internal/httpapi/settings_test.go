@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -138,5 +139,77 @@ func TestBridgeCarryChangesAtRuntime(t *testing.T) {
 	}
 	if w := do(t, srv, http.MethodPut, "/v1/settings", map[string]string{"bridge_carry": "everything"}); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad carry accepted: %d", w.Code)
+	}
+}
+
+// oneBadRead fails the read of a saved value after n good ones.
+type oneBadRead struct {
+	store.Store
+	n int
+}
+
+func (s *oneBadRead) KVGet(ctx context.Context, key string) (string, error) {
+	s.n--
+	if s.n == -1 {
+		return "", errors.New("no time left")
+	}
+	return s.Store.KVGet(ctx, key)
+}
+
+// The start values must not take the place of saved ones that could not be
+// read. They would count for every call, and a save would write them.
+func TestSavedSettingsStayWhenTheyCanNotBeRead(t *testing.T) {
+	srv, db := newTestServer(t)
+	srv.Cfg.FlagScore, srv.Cfg.ChallengeScore, srv.Cfg.RejectScore = 40, 60, 80
+	ctx := t.Context()
+	want := Settings{
+		Mode: "monitor", FASMode: "enforce", FCCMode: "enforce", BridgeCarry: "all",
+		RetentionDays: 365, RawSIPRetentionDays: 9, RecordingRetentionDays: 11,
+		BridgeFanoutEvery: 3, BridgeCleanEvery: 4, FlagScore: 41, ChallengeScore: 61, RejectScore: 95,
+	}
+	if w := do(t, srv, http.MethodPut, "/v1/settings", want); w.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	check := func(who string, got Settings) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s has %+v", who, got)
+		}
+	}
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	srv.settingsAt = time.Time{}
+	check("a call without time", srv.Settings(ended))
+	check("the call after it", srv.Settings(ctx))
+
+	srv.settings = nil // as after a restart
+	if err := srv.LoadThresholds(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv.settingsAt = time.Time{}
+	check("a first call without time", srv.Settings(ended))
+
+	for n := range 12 {
+		srv.Store, srv.settingsAt = &oneBadRead{db, n}, time.Time{}
+		check("a call that can not read one value", srv.Settings(ctx))
+		srv.Store = db
+		check("the call after it", srv.Settings(ctx))
+	}
+
+	srv.Store = &oneBadRead{db, 0}
+	if w := do(t, srv, http.MethodPut, "/v1/settings", map[string]string{"fas_mode": "off"}); w.Code != http.StatusInternalServerError {
+		t.Errorf("a save over values that can not be read: %d %s", w.Code, w.Body)
+	}
+	srv.Store, srv.settingsAt = db, time.Time{}
+	check("a call after that save", srv.Settings(ctx))
+
+	// The next call reads again. It does not wait until the kept ones run out.
+	srv.settingsAt = time.Time{}
+	srv.Settings(ended)
+	if err := db.KVSet(ctx, kvMode, "enforce"); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.Mode(ctx); got != "enforce" {
+		t.Errorf("a new saved mode is not read, still %s", got)
 	}
 }
