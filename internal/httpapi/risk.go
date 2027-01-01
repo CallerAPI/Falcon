@@ -130,15 +130,17 @@ func (s *Server) Inbound(from, to string) bool {
 	return owned(to) && !owned(from)
 }
 
-// WatchRisk alerts on a customer that needs a person, until ctx ends. The
-// alert watcher sends each key at most once an hour.
+// WatchRisk alerts on a customer that needs a person, until ctx ends and the
+// alert it was sending is stored. The alert watcher sends each key at most once
+// an hour.
 func (s *Server) WatchRisk(ctx context.Context, every time.Duration) {
 	// A webhook that does not answer takes ten seconds for each alert, and the
 	// score must not wait for it. A minute that finds the last one still
 	// sending is left out, because the next one has the same customers.
-	due := make(chan []risk.Result)
-	defer close(due)
+	due, done := make(chan []risk.Result), make(chan struct{})
+	defer func() { close(due); <-done }()
 	go func() {
+		defer close(done)
 		for results := range due {
 			s.riskAlerts(ctx, results)
 		}
@@ -180,6 +182,9 @@ func (s *Server) riskAlerts(ctx context.Context, results []risk.Result) {
 		return
 	}
 	for _, r := range results {
+		if ctx.Err() != nil {
+			return // each webhook can take ten seconds, and Falcon stops
+		}
 		severity, action := "warning", "review_customer"
 		switch r.Level {
 		case risk.LevelAct:

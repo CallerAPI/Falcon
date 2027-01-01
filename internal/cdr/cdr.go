@@ -164,14 +164,15 @@ func seconds(s string) (int, bool) {
 var layouts = []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02 15:04:05.000", "01/02/2006 15:04:05", "2006/01/02 15:04:05"}
 
 func when(s string) time.Time {
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 1e9 {
+	whole, _, _ := strings.Cut(s, ".")
+	if n, err := strconv.ParseInt(whole, 10, 64); err == nil && n > 1e9 {
 		for n > 1e12 { // milliseconds or microseconds
 			n /= 1000
 		}
 		return time.Unix(n, 0)
 	}
 	// Databases write the offset right after the time, or after a space.
-	for _, zone := range []string{"", "Z07:00", "Z07", " -0700"} {
+	for _, zone := range []string{"", "Z07:00", "Z0700", "Z07", " Z07:00", " Z0700", " UTC"} {
 		for _, l := range layouts {
 			if t, err := time.Parse(l+zone, s); err == nil {
 				return t

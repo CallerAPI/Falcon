@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/callerapi/falcon/internal/risk"
+	"github.com/callerapi/falcon/internal/score"
 )
 
 const (
@@ -30,6 +31,7 @@ type open struct {
 	answered time.Time
 	limit    time.Time // Sweep closes the call after this
 	seq      uint32    // the CSeq number of the last INVITE
+	rang     bool      // that INVITE got a 18x
 	done     bool
 }
 
@@ -116,9 +118,16 @@ func (t *Tracker) Handle(p Packet) {
 		// same Call-ID, and a scanner does not. After a CANCEL comes 487, or
 		// the 200 that was already on its way. A late copy of the 401 has the
 		// number of the first INVITE, and by then the phone can be ringing.
+		// Some senders keep the number, so a 18x shows it too.
 		o.mu.Lock()
-		if o.answered.IsZero() && o.seq == m.seq {
+		if o.answered.IsZero() && o.seq == m.seq && (m.method == "CANCEL" || !o.rang) {
 			o.limit = p.At.Add(quietMax)
+		}
+		o.mu.Unlock()
+	case invite && m.status > 100 && m.status < 200:
+		o.mu.Lock()
+		if o.answered.IsZero() && o.seq == m.seq && !o.rang {
+			o.rang, o.limit = true, p.At.Add(ringMax)
 		}
 		o.mu.Unlock()
 	case invite && m.status >= 200 && m.status < 300:
@@ -143,20 +152,19 @@ func (t *Tracker) Handle(p Packet) {
 }
 
 // note marks what a refusal says about the call.
-func note(c *risk.Call, m message) {
-	c.Refused(m.status, string(m.reason))
-	c.Blocked = c.Blocked || m.analytics
-}
+func note(c *risk.Call, m message) { c.Refused(m.status, string(m.reason)+string(m.headers)) }
 
 func (t *Tracker) begin(id uint64, p Packet, m message) {
 	s := &t.shard[id%trackShards]
 	s.mu.Lock()
 	if o := s.byID[id]; o != nil {
 		s.mu.Unlock()
-		// A retransmission, or the same INVITE again with credentials.
+		// A retransmission, or the same INVITE again with credentials. A copy
+		// of the first one can come in after the second and says nothing.
 		o.mu.Lock()
-		if o.seq = m.seq; o.answered.IsZero() {
-			o.limit = p.At.Add(ringMax)
+		if o.answered.IsZero() && m.seq >= o.seq {
+			o.rang = o.rang && m.seq == o.seq
+			o.seq, o.limit = m.seq, p.At.Add(ringMax)
 		}
 		o.mu.Unlock()
 		return
@@ -210,19 +218,28 @@ func (t *Tracker) findPair(m message) [2]*open {
 // pair hashes the last ten digits of both numbers, so a tech prefix, a missing
 // country code, or dashes on the vendor leg do not matter.
 func (t *Tracker) pair(m message) uint64 {
-	var b [20]byte
-	last10(b[:10], m.from)
-	last10(b[10:], m.to)
-	return maphash.Bytes(t.seed, b[:])
+	var from, to [10]byte
+	return 31*maphash.Bytes(t.seed, last10(&from, m.from)) + maphash.Bytes(t.seed, last10(&to, m.to))
 }
 
-func last10(out, number []byte) {
-	for i, j := len(number)-1, 9; i >= 0 && j >= 0; i-- {
-		if c := number[i]; c >= '0' && c <= '9' {
-			out[j] = c
+// last10 returns a user part with fewer than seven digits as it is, because it
+// is a name or an extension. All hidden callers are the same, because the switch
+// can write that word in another way.
+func last10(out *[10]byte, user []byte) []byte {
+	j := len(out)
+	for i := len(user) - 1; i >= 0 && j > 0; i-- {
+		if c := user[i]; c >= '0' && c <= '9' {
 			j--
+			out[j] = c
 		}
 	}
+	if j <= 3 {
+		return out[j:]
+	}
+	if score.IsAnonymous(string(user)) {
+		return nil
+	}
+	return user
 }
 
 func (t *Tracker) finish(id uint64, o *open, at time.Time) {

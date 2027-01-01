@@ -531,12 +531,20 @@ dialer that knows these rules can also stay below them with its caller IDs: from
 the exchange next door, on several calls each, or hidden.
 
 A campaign inside a big customer is found by its called numbers only when it
-calls about 50 different ones in an hour. A flood of calls to one number stays
-unseen there, also with a caller ID next to it. Machines that call about 50 or
-more lines next to each other or in their own exchange can still show `review`,
-and so can 30 lines in their own exchange when people call there too. The same
-goes for a customer whose card terminals or alarm panels make half of its calls,
-or a third when they call many lines in their own exchange.
+calls about 50 different ones in an hour. One that calls fewer than 100 again
+and again can drop out of the score for a part of each later hour. A flood of
+calls to a few numbers stays unseen there, also with caller IDs next to them. A
+customer that makes no other calls can then show `ok` too, if almost nobody
+answers. Good calls of the same kind can also hide a campaign. Caller IDs next
+to the called number stay unseen when the customer makes about as many calls
+inside its own exchange, and a walk when people call that range much more often
+than the dialer does.
+
+Machines that call about 50 or more lines next to each other or in their own
+exchange can still show `review`, and so can 30 lines in their own exchange when
+people call there too. The same goes for a customer whose card terminals or alarm
+panels make half of its calls, or a third when they call many lines in their own
+exchange.
 
 Some good calls are in sequence. A company that alerts all its own desk phones
 in order can show `review`, and so can a switch that rings a few hundred lines
@@ -544,11 +552,17 @@ in turn. In a file, 20 lines in turn are enough for `watch`. A file with no time
 column must be in the order of the calls. Sorted by the called number, calls to
 a block of numbers look like a dialer.
 
-Lengths that are rounded up to half a minute or more hide short calls and many
-recordings. Steps of 10 or 15 seconds, or a first step of 30 or 60 seconds with
-steps of 6 after it, can make normal calls look like a recording. Use the real
-length if the switch has it. The levels were set on simulated traffic, so
-compare the first report with the customers you already know.
+Billed lengths hide evidence, so use the real length if the switch has it. A
+minimum of 10 seconds or more, as in 30/6 or 60/60, hides the short calls. A
+recording that fits into the minimum is seen only when nearly all calls do, and
+then the short talks of a good customer look like one too. Without a minimum, a
+recording or a bot can look like one, when almost no call is shorter and its
+length in the record is a multiple of 6, 10 or 15 seconds. Then it is also seen
+only when nearly all calls are as long. Steps of half a minute or more hide most
+of the longer recordings.
+
+The levels were set on simulated traffic, so compare the first report with the
+customers you already know.
 
 Scores and customer names stay in memory on this host. The bad calling numbers
 of a customer at `review` or `act` are part of [telemetry](#telemetry-on-by-default-called-party-redacted)

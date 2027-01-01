@@ -275,6 +275,23 @@ func TestTheFirstCallsToBusyLocalLinesDoNotSpeakForAllCalls(t *testing.T) {
 	}
 }
 
+// The report says that calls are left out only when the score is without them.
+func TestTheReportSaysWhichCallsAreLeftOut(t *testing.T) {
+	const all = "Judged on the 600 of 6600 calls that go to a number next to one just called"
+	const few = "Judged on the 300 of 6600 calls that go to a number next to one just called, without the fifth and later calls to one number"
+	for repeatsAreWorse, want := range map[bool]string{false: all, true: few} {
+		var p period
+		for i := range uint64(6600) {
+			part, repeat := i < 600, i < 300
+			c := Call{From: e164(2125550100 + i), To: e164(4155550000 + i), Blocked: part && (repeat || !repeatsAreWorse)}
+			p.add(c, digits(c.From), digits(c.To), false, part, part, [2]bool{false, part && !repeat})
+		}
+		if s := p.rate(time.Time{}); s.Lead(6600) != want {
+			t.Errorf("repeats are worse %v: %s", repeatsAreWorse, s.Lead(6600))
+		}
+	}
+}
+
 func TestRepeats(t *testing.T) {
 	const start = 1_797_900_000
 	var o often

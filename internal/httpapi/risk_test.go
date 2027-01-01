@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -234,28 +235,60 @@ func TestFlaggedNumbersForTelemetry(t *testing.T) {
 	}
 }
 
-// The minute of the score must not wait for a webhook that does not answer.
-func TestADeadWebhookDoesNotHoldUpTheScore(t *testing.T) {
-	srv, _ := newTestServer(t)
-	srv.Risk.Numbers = &risk.Numbers{}
-	release := make(chan struct{})
-	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
-	defer hook.Close()
-	defer close(release)
+// watchWithDeadHook runs WatchRisk with a webhook that does not answer before
+// stop. sent has one entry for each alert that reached it. stop waits for
+// WatchRisk, because the last alert is stored after its webhook.
+func watchWithDeadHook(t *testing.T, srv *Server) (sent chan struct{}, stop func()) {
+	t.Helper()
+	sent = make(chan struct{}, 100)
+	answer := make(chan struct{})
+	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent <- struct{}{}; <-answer }))
+	t.Cleanup(hook.Close)
 	th := alerts.Defaults()
 	th.WebhookURL = hook.URL
 	b, _ := json.Marshal(th)
 	_ = srv.Store.KVSet(context.Background(), kvAlertSettings, string(b))
 	srv.Alerts = &alerts.Watcher{Sources: alerts.Sources{Store: srv.Store, Thresholds: srv.AlertThresholds}}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go srv.WatchRisk(ctx, 5*time.Millisecond)
-	calls := rentedCalls("acme")
+	ended := make(chan struct{})
+	go func() { srv.WatchRisk(ctx, 5*time.Millisecond); close(ended) }()
+	stop = sync.OnceFunc(func() { cancel(); close(answer); <-ended })
+	t.Cleanup(stop)
+	return sent, stop
+}
+
+// The minute of the score must not wait for a webhook that does not answer. A
+// customer that turns bad after that alert is found while it still hangs.
+func TestADeadWebhookDoesNotHoldUpTheScore(t *testing.T) {
+	srv, _ := newTestServer(t)
+	srv.Risk.Numbers = &risk.Numbers{}
+	do(t, srv, http.MethodPost, "/v1/calls", rentedCalls("acme"))
+	sent, _ := watchWithDeadHook(t, srv)
+	<-sent
+	calls := rentedCalls("later")
 	for end := time.Now().Add(5 * time.Second); len(srv.FlaggedNumbers(time.Now()))+len(srv.FlaggedNumbers(time.Now().Add(-time.Hour))) == 0; {
 		if time.Now().After(end) {
 			t.Fatal("no number was counted while the webhook hangs")
 		}
 		do(t, srv, http.MethodPost, "/v1/calls", calls)
+	}
+}
+
+// A stop ends the alerts after the one that is being sent. With a dead webhook
+// each of the others would take ten seconds.
+func TestAStopEndsTheAlerts(t *testing.T) {
+	srv, _ := newTestServer(t)
+	for i := range 3 {
+		do(t, srv, http.MethodPost, "/v1/calls", rentedCalls(fmt.Sprint("bad-", i)))
+	}
+	sent, stop := watchWithDeadHook(t, srv)
+	<-sent
+	stop()
+	if n := len(sent); n != 0 {
+		t.Errorf("%d more alerts after the stop", n)
+	}
+	if list, err := srv.Store.Alerts(context.Background(), 10); err != nil || len(list) != 1 {
+		t.Errorf("%d alerts stored, %v", len(list), err)
 	}
 }
 

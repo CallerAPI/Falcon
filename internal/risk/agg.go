@@ -163,37 +163,67 @@ func (a *Agg) Callees() int64 { return min(a.callees.count(), a.Calls) }
 // sameLength is the share of calls past the short line that pile up on one
 // length, above what the lengths around it hold. People do not do that. A
 // recording does, and it shows inside a customer's normal calls too.
+//
+// Billed seconds are often rounded up. Then a pile is one step, and in steps of
+// half a minute or more there are too few piles to compare. A plan can also have
+// a minimum. Then no call is short, and the shortest bill holds all of those, so
+// it is not a length. When nearly all calls are on one pile, it always counts.
 func (a *Agg) sameLength() (share float64, seconds int) {
-	w := 3 // seconds in the pile
-	// Billed seconds are often rounded up. In steps of six the pile is one step.
-	// In steps of half a minute or more all calls are on a few piles, and that
-	// says nothing, unless nearly all of them are on the same one.
-	switch {
-	case a.inSteps(30) && float64(slices.Max(a.dur[:durBins-1])) < .9*float64(a.Long):
-		return 0, 0
-	case a.inSteps(6):
-		w = 6
-	}
+	// The last bin holds every longer call, so it is not a length either.
+	lengths := a.dur[:durBins-1]
 	sum := func(from, to int) (n float64) {
-		for i := from; i < to; i++ {
-			n += float64(a.dur[i])
+		for _, v := range lengths[from:to] {
+			n += float64(v)
 		}
 		return n
 	}
-	best := 0.0
-	// The last bin holds every longer call, so it is not a length.
-	for i := ShortSeconds + 1; i+w <= durBins-1; i++ {
-		lo, hi := max(i-2*w, ShortSeconds+1), min(i+3*w, durBins-1)
-		around := (sum(lo, i) + sum(i+w, hi)) / float64(hi-lo-w) * float64(w)
-		if n := sum(i, i+w) - around; n > best {
-			best, seconds = n, i+1
+	step, w, low := 1, 3, ShortSeconds+1 // w is the seconds in a pile
+	for _, s := range []int{6, 10, 15, 30} {
+		if a.inSteps(s) {
+			step, w = s, s
+		}
+	}
+	best, all, minimum := 0.0, sum(0, len(lengths)), a.Short*100 <= a.Answered
+	for i := low; i+w <= len(lengths); i++ {
+		if n := sum(i, i+w); n > best {
+			best, seconds = n, i+slices.Index(lengths[i:i+w], slices.Max(lengths[i:i+w]))
+		}
+	}
+	// With a minimum the calls over two minutes count here too. Short calls and
+	// long talks billed 60/60 are one pile below two minutes, and no recording.
+	of := all
+	if minimum {
+		of = float64(a.Long)
+	}
+	if best >= .95*of {
+		// seconds is the length of that pile
+	} else if best = 0; step < 30 {
+		if minimum {
+			// One call in a hundred is enough for the shortest bill. A higher
+			// line takes a recording for it when few people hang up early.
+			for n := 0.0; n*100 < all; low++ {
+				n += float64(lengths[low])
+			}
+			if first := low - 1; first%6 != 0 && first%10 != 0 && first%15 != 0 {
+				low = ShortSeconds + 1 // no plan has such a minimum
+			}
+		}
+		for i := low; i+w <= len(lengths); i += step {
+			lo, hi := max(i-2*w, low), min(i+3*w, len(lengths))
+			around := (sum(lo, i) + sum(i+w, hi)) / float64(max(hi-lo-w, 1)) * float64(w)
+			if i-w < low {
+				around *= 2 // there is no pile before it, and people make fewer long calls
+			}
+			if n := sum(i, i+w) - around; n > best {
+				best, seconds = n, i+1
+				if step > 1 {
+					seconds = (i + w - 1) / step * step
+				}
+			}
 		}
 	}
 	if best < 50 {
 		return 0, 0
-	}
-	if w == 6 {
-		seconds = (seconds + 4) / 6 * 6 // the step in the pile
 	}
 	return best / float64(a.Long), seconds
 }

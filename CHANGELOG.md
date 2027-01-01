@@ -15,11 +15,26 @@ Added
   has one `ended_at`. A dialer with long talks keeps its points on
   `POST /v1/calls`. A live `review` waits until the calls are seven minutes old
   on average, and `act` two minutes, because the first calls that end are the
-  short ones. Lengths billed in even steps of 6, 30, or 60 seconds do not look
-  like a recording. In a copy of the SIP, a call that is answered while the
+  short ones. In a copy of the SIP, a call that is answered while the
   caller gives up counts as answered, and a call that gets 401 and never comes
   back is closed within about a minute. `sip_reason` can hold the `Reason`
   header. `falcon cdr` reads more forms of a time, and a spam list with quotes.
+- Billed lengths make normal calls look like a recording far less often. Before,
+  a minimum of 30 or 60 seconds with smaller steps after it (30/6, 60/6, 30/1,
+  60/1) and steps of 10 or 15 seconds did, and a good customer could show `watch`
+  or `review` for that. A recording that is longer than the minimum is still
+  seen. A bot that always hangs up after exactly 30 or 60 seconds is now seen
+  beside long calls too, if the customer also has calls of six seconds or less.
+  The README names the limits.
+- The score reads a copy of the SIP better. Copies in the wrong order, or a phone
+  that sends its credentials with the same `CSeq` number, no longer turn a call
+  that rings for more than half a minute into a failed one. Two callers with a
+  name and no number no longer share a refusal. A `Reason` header counts in
+  capitals and with `Network Blocked`, and the `origid` is found when one
+  `Identity` header holds two PASSporTs.
+- `falcon cdr` reads times such as `11:00:07 +01:00`, `11:00:07+0100`,
+  `10:00:07 UTC` and `1797933607.5`, and lists the same `top_callers` on each run.
+  The report says when it leaves out the fifth and later calls to a number.
 - Card terminals and alarm panels no longer make a customer look like a dialer
   when the few numbers they call are next to each other or in their own exchange.
 - Telemetry carries the bad calling numbers of a customer at `act`, or at
@@ -46,6 +61,12 @@ Security
   the reason, and so did an `X-Falcon-Customer` header in the SIP. The headers
   `Authorization` and `Proxy-Authorization` stay here too. Upgrade if you name
   your customers to Falcon, or if the SIP you send it has these headers.
+- Telemetry holds the category and the score of a voice check, and no longer its
+  summary. Before, an event that went out after the check had a sentence about
+  what was said in its reason. On the bridge that was usual for a recorded call,
+  because its event waits three minutes for the check. Elsewhere it happened when
+  the event had to wait for CallerAPI, or when the check was done within half a
+  minute.
 - Telemetry redacts every value of a `Diversion` or `History-Info` header,
   and `Referred-By` in its compact form `b`. Before, when one header held
   several values, only one forwarding number was replaced, and the number

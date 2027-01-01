@@ -81,13 +81,14 @@ func (p *period) milder(i int, judge func(*Agg) Score) Score {
 		return Score{}
 	}
 	if t := judge(few); s.worse(t) {
-		s, s.Part, s.PartCalls = t, partNames[i], few.Calls
+		s, s.Part, s.PartCalls, s.few = t, partNames[i], few.Calls, true
 	}
 	return s
 }
 
 // count keeps the busiest caller IDs in a fixed space. A new number takes
-// the place of the smallest one and its count (Space-Saving).
+// the place of the smallest one and its count (Space-Saving). Of two that are as
+// small it is the lower number, so the same file gives the same report.
 func (p *period) count(c Call) {
 	e, known := p.callers[c.From]
 	if !known {
@@ -96,7 +97,7 @@ func (p *period) count(c Call) {
 			e.Calls = math.MaxInt64
 			out := ""
 			for n, v := range p.callers {
-				if v.Calls < e.Calls {
+				if v.Calls < e.Calls || v.Calls == e.Calls && n < out {
 					out, e.Calls = n, v.Calls
 				}
 			}

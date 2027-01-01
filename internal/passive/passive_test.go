@@ -84,6 +84,9 @@ func play(t *testing.T, steps ...step) []risk.Call {
 
 const invite = "INVITE sip:x@h SIP/2.0"
 
+// second is the same message with the next CSeq number.
+func second(sip string) string { return strings.Replace(sip, "CSeq: 1", "CSeq: 2", 1) }
+
 func TestAnsweredCallWithCredentials(t *testing.T) {
 	got := play(t,
 		step{customer, sw, 0, msg(invite, "1", "INVITE", "")},
@@ -173,6 +176,9 @@ func TestWhatARefusalMeans(t *testing.T) {
 	}{
 		{"SIP/2.0 603 Decline", "", false, false},
 		{"SIP/2.0 603 Decline", "Reason: SIP;cause=603;text=\"v=analytics1;url=https://x\";location=RLN\r\n", true, false},
+		{"SIP/2.0 603 Decline", "Reason: SIP;cause=603;text=\"V=Analytics1\"\r\nReason: Q.850;cause=21\r\n", true, false},
+		{"SIP/2.0 503 Service Unavailable", "Reason: SIP;cause=603;text=\"Network Blocked\"\r\n", true, false},
+		{"SIP/2.0 503 Service Unavailable", "Reason: Q.850;cause=34\r\n", false, false},
 		{"SIP/2.0 404 Not Found", "", false, true},
 		{"SIP/2.0 486 Busy Here", "", false, false},
 	} {
@@ -267,7 +273,6 @@ func TestAChallengeNobodyAnswersIsClosedSoon(t *testing.T) {
 // The switch sends the 401 again when the ACK is lost. The phone has sent its
 // credentials by then, and it can ring for longer than quietMax.
 func TestALateCopyOfTheChallenge(t *testing.T) {
-	second := func(sip string) string { return strings.Replace(sip, "CSeq: 1", "CSeq: 2", 1) }
 	var got []risk.Call
 	tr := NewTracker([]netip.Prefix{netip.PrefixFrom(sw, 32)}, func(c risk.Call) { got = append(got, c) })
 	tr.Handle(packet(t, customer, sw, t0, msg(invite, "1", "INVITE", "")))
@@ -290,17 +295,85 @@ func TestALateCopyOfTheChallenge(t *testing.T) {
 	}
 }
 
+// Copies can come in the wrong order, and some phones keep the CSeq number when
+// they send their credentials. A phone that rings is no failed call then, and one
+// that gave up is not open for as long as a phone can ring.
+func TestCopiesInTheWrongOrder(t *testing.T) {
+	first, no := msg(invite, "1", "INVITE", ""), msg("SIP/2.0 401 Unauthorized", "1", "INVITE", "")
+	ringing, cancel := msg("SIP/2.0 180 Ringing", "1", "INVITE", ""), msg("CANCEL sip:x@h SIP/2.0", "1", "CANCEL", "")
+	trying := msg("SIP/2.0 100 Trying", "1", "INVITE", "")
+	for name, c := range map[string]struct {
+		sip   []string
+		rings bool
+	}{
+		"the first INVITE and its 401 after the second":  {[]string{first, no, second(first), first, no}, true},
+		"the first INVITE after the second 401":          {[]string{first, no, second(first), second(no), first}, false},
+		"the first INVITE after the second and a CANCEL": {[]string{first, no, second(first), first, second(cancel)}, false},
+		"one number, the 401 again before it rings":      {[]string{first, no, first, no, ringing}, true},
+		"one number, the 401 again while it rings":       {[]string{first, no, first, ringing, no}, true},
+		"it rings and the caller gives up":               {[]string{first, ringing, cancel}, false},
+		"the switch tries, and then it wants a password": {[]string{first, trying, no}, false},
+		"it rings, then the credentials are wrong":       {[]string{first, ringing, no, second(first), second(no)}, false},
+	} {
+		var got []risk.Call
+		tr := NewTracker([]netip.Prefix{netip.PrefixFrom(sw, 32)}, func(c risk.Call) { got = append(got, c) })
+		for _, sip := range c.sip {
+			src, dst := customer, sw
+			if strings.HasPrefix(sip, "SIP") {
+				src, dst = sw, customer
+			}
+			tr.Handle(packet(t, src, dst, t0, sip))
+		}
+		tr.Sweep(t0.Add(quietMax + time.Second))
+		if open := tr.Open() == 1; open != c.rings {
+			t.Errorf("%s: open %v, %+v", name, open, got)
+		}
+	}
+}
+
+// Two callers with a name and no number ring the same phone. What a vendor says
+// about one call is not about the other. A hidden caller can have another word on
+// the vendor leg, or only an address.
+func TestNamesAreNotOneCaller(t *testing.T) {
+	other := netip.MustParseAddr("203.0.113.8")
+	from := func(name, sip string) string {
+		return strings.Replace(sip, "<sip:"+caller+"@h>", "<sip:"+name+">", 1)
+	}
+	for _, x := range []struct {
+		one, two, leg string
+		want          [2]bool
+	}{
+		{"alice@h", "bob@h", "alice@v", [2]bool{true, false}},
+		{"1001@h", "1002@h", "1002@v", [2]bool{false, true}},
+		{"line7@h", "desk7@h", "line7@v", [2]bool{true, false}},
+		{"198.51.100.20", "bob@h", "Anonymous@anonymous.invalid", [2]bool{true, false}},
+	} {
+		got := play(t,
+			step{customer, sw, 0, from(x.one, msg(invite, "1", "INVITE", ""))},
+			step{other, sw, 1, from(x.two, msg(invite, "2", "INVITE", ""))},
+			step{vendor, sw, 2, from(x.leg, msg("SIP/2.0 608 Rejected", "v", "INVITE", ""))},
+			step{sw, customer, 3, msg("SIP/2.0 503 Service Unavailable", "1", "INVITE", "")},
+			step{sw, other, 4, msg("SIP/2.0 503 Service Unavailable", "2", "INVITE", "")},
+		)
+		if len(got) != 2 || [2]bool{got[0].Blocked, got[1].Blocked} != x.want {
+			t.Errorf("%s and %s, refused %s: %+v", x.one, x.two, x.leg, got)
+		}
+	}
+}
+
 // The customer writes its own INVITE, so a name in it proves nothing.
 func TestOrigidCountsAndACustomerCanNotNameItself(t *testing.T) {
 	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"attest":"A","origid":"de305d54-75b4","iat":1}`))
 	// The div PASSporT of a forwarded call comes first and has no origid.
-	div := "Identity: e30." + base64.RawURLEncoding.EncodeToString([]byte(`{"div":{"tn":"1"},"iat":1}`)) + ".sig;ppt=div\r\n"
-	got := play(t,
-		step{customer, sw, 0, msg(invite, "1", "INVITE", "X-Falcon-Customer: acme\r\n"+div+"Identity: e30."+claims+".sig;info=<https://x>;alg=ES256\r\n")},
-		step{sw, customer, 1, msg("SIP/2.0 487 Request Terminated", "1", "INVITE", "")},
-	)
-	if len(got) != 1 || got[0].Origin != "de305d54-75b4" || got[0].Customer != customer.String() {
-		t.Errorf("%+v", got)
+	div := "Identity: e30." + base64.RawURLEncoding.EncodeToString([]byte(`{"div":{"tn":"1"},"iat":1}`)) + ".sig;ppt=div"
+	for _, between := range []string{"\r\nIdentity: ", ", "} {
+		got := play(t,
+			step{customer, sw, 0, msg(invite, "1", "INVITE", "X-Falcon-Customer: acme\r\n"+div+between+"e30."+claims+".sig;info=<https://x>;alg=ES256\r\n")},
+			step{sw, customer, 1, msg("SIP/2.0 487 Request Terminated", "1", "INVITE", "")},
+		)
+		if len(got) != 1 || got[0].Origin != "de305d54-75b4" || got[0].Customer != customer.String() {
+			t.Errorf("%q between them: %+v", between, got)
+		}
 	}
 }
 

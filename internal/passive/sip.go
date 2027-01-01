@@ -14,15 +14,15 @@ type message struct {
 	method string // request method, empty on a response
 	status int
 	reason []byte
-	// analytics: a Reason header says a network blocked the call on
-	// analytics (ATIS-1000099).
-	analytics bool
-	callID    []byte
-	from, to  []byte // user part
-	toTag     bool
-	cseq      []byte // method in CSeq
-	seq       uint32 // number in CSeq
-	origid    string // of the first PASSporT that has one
+	// headers is the Reason headers of a refusal. One can say that a network
+	// blocked the call on analytics (ATIS-1000099).
+	headers  []byte
+	callID   []byte
+	from, to []byte // user part
+	toTag    bool
+	cseq     []byte // method in CSeq
+	seq      uint32 // number in CSeq
+	origid   string // of the first PASSporT that has one
 }
 
 func parse(b []byte) (m message, ok bool) {
@@ -75,11 +75,16 @@ func parse(b []byte) (m message, ok bool) {
 				m.seq = m.seq*10 + uint32(value[i]-'0')
 			}
 		case is(name, "reason", 0):
-			m.analytics = m.analytics || bytes.Contains(value, []byte("v=analytics"))
+			if m.status >= 300 {
+				m.headers = append(append(m.headers, ' '), value...)
+			}
 		case is(name, "identity", 'y'):
-			// A forwarded call has a div PASSporT too, which has no origid.
-			if m.origid == "" && m.method == "INVITE" {
-				m.origid = origid(value)
+			// A forwarded call has a div PASSporT too, which has no origid. The
+			// two can stand in one header with a comma between them.
+			for one := range bytes.SplitSeq(value, []byte(",")) {
+				if m.origid == "" && m.method == "INVITE" {
+					m.origid = origid(one)
+				}
 			}
 		}
 	}

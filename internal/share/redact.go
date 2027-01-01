@@ -218,6 +218,10 @@ func Redact(ev store.Event, key []byte) Event {
 		if i := strings.LastIndex(r.Detail, " presented "); i > 0 && r.Code == "caller_id_not_owned" {
 			r.Detail = "A customer" + r.Detail[i:]
 		}
+		// The category and the score. What follows is about what was said.
+		if r.Code == "voice_scam" {
+			r.Detail, _, _ = strings.Cut(r.Detail, ". ")
+		}
 		r.Detail = clip(scrub.text(r.Detail), maxDetail)
 		out.Reasons = append(out.Reasons, r)
 	}

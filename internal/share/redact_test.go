@@ -99,6 +99,20 @@ func TestRedactHidesCalledPartyEverywhere(t *testing.T) {
 	}
 }
 
+// An event that could not be sent waits, and a live call is judged while it is
+// up. So the voice check can write into an event before it goes out.
+func TestRedactKeepsWhatWasSaidHere(t *testing.T) {
+	ev := event()
+	ev.Reasons = []score.Reason{
+		{Code: "voice_scam", Category: "voice", Detail: "Lotteries, Prizes & Sweepstakes at 92%. The caller asks Jane for the card on file. Signals: gift cards"},
+		{Code: "invite_no_sdp", Detail: "No SDP. It is a probe"},
+	}
+	got := Redact(ev, []byte("k")).Reasons
+	if len(got) != 2 || got[0].Detail != "Lotteries, Prizes & Sweepstakes at 92%" || got[1].Detail != "No SDP. It is a probe" {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestRedactHMACIsPerKeyAndStable(t *testing.T) {
 	a := Redact(event(), []byte("one"))
 	b := Redact(event(), []byte("one"))

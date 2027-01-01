@@ -5,6 +5,7 @@ import (
 	"hash/maphash"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -734,35 +735,117 @@ func TestACallWithNoTimeStartedBeforeItsTalk(t *testing.T) {
 }
 
 // Billed seconds are often rounded up, and then many calls have one length.
-// That is no recording. A recording is still one, in steps or not.
+// That is no recording. A recording is still one where the bill can show it.
 func TestRoundedBillsAreNotARecording(t *testing.T) {
-	for _, step := range []int{1, 6, 30, 60} {
-		r := rand.New(rand.NewPCG(uint64(step), 12))
-		var people, tape Agg
-		for range 3000 {
-			up := func(s int) Call { return Call{Answered: true, Seconds: (s + step - 1) / step * step} }
-			people.add(up(ShortSeconds+talk(r, 40, 1)), 1, 2, false, false)
-			tape.add(up(recording(r, 28, .3)), 1, 2, false, false)
+	for _, plan := range []struct{ first, step, tape int }{
+		{1, 1, 28}, {6, 6, 28}, {10, 10, 28}, {15, 15, 28},
+		{30, 30, 28}, {60, 60, 28}, {30, 6, 28}, {60, 6, 28}, // all of it is in the first bill
+		{30, 6, 35}, {30, 1, 35}, {60, 6, 75}, {60, 1, 75},
+	} {
+		up := func(s int) Call {
+			return Call{Answered: true, Seconds: plan.first + (max(s-plan.first, 0)+plan.step-1)/plan.step*plan.step}
 		}
-		if s, sec := people.sameLength(); s > .05 {
-			t.Errorf("steps of %d: %.0f%% of the talks look like a recording of %d seconds", step, s*100, sec)
-		}
-		if s, _ := tape.sameLength(); s < .25 {
-			t.Errorf("steps of %d: %.0f%% of the recordings are seen", step, s*100)
+		for _, median := range []float64{20, 40, 90} {
+			r := rand.New(rand.NewPCG(uint64(plan.first+plan.step), uint64(median)))
+			var people, tape Agg
+			for range 3000 {
+				people.add(up(talk(r, median, 1)), 1, 2, false, false)
+				tape.add(up(recording(r, plan.tape, .3)), 1, 2, false, false)
+			}
+			if s, sec := people.sameLength(); s > .07 {
+				t.Errorf("%d/%d: %.0f%% of the talks of %.0f seconds look like a recording of %d", plan.first, plan.step, s*100, median, sec)
+			}
+			if s, sec := tape.sameLength(); s < .25 || sec < plan.tape || sec > max(plan.first, plan.tape+plan.step) {
+				t.Errorf("%d/%d: %.0f%% of the recordings of %d seconds are seen at %d", plan.first, plan.step, s*100, plan.tape, sec)
+			}
 		}
 	}
 	// The last length before two minutes and more, and a bot that is never off
-	// by a second.
+	// by a second, alone and beside other calls. No call is shorter than the bot
+	// but the ones that end at once, so 30 seconds is not the minimum of a bill.
 	for _, seconds := range []int{30, 60, 126} {
-		var a Agg
-		for range 200 {
-			a.add(Call{Answered: true, Seconds: seconds}, 1, 2, false, false)
-		}
-		if s, sec := a.sameLength(); s < .9 || sec < seconds-1 || sec > seconds+1 {
-			t.Errorf("200 calls of %d seconds: %.0f%% at %d", seconds, s*100, sec)
+		for name, other := range map[string][]int{"none": {}, "short and long": {2, 200}, "short and longer": {2, 3, seconds + 11, seconds + 35, 200}} {
+			var a Agg
+			for i := range 200 {
+				a.add(Call{Answered: true, Seconds: seconds}, 1, 2, false, false)
+				if len(other) > 0 && i < 60 {
+					a.add(Call{Answered: true, Seconds: other[i%len(other)]}, 1, 2, false, false)
+				}
+			}
+			if s, sec := a.sameLength(); s < .7 || sec < seconds-1 || sec > seconds+1 {
+				t.Errorf("200 calls of %d seconds, others %s: %.0f%% at %d", seconds, name, s*100, sec)
+			}
 		}
 	}
 }
+
+// Few people hang up on a voicemail drop. The calls that end before it are then
+// the shortest bill, and the message is not.
+func TestAMessageFewHangUpOnIsARecording(t *testing.T) {
+	for _, plan := range [][2]int{{1, 1}, {6, 6}, {10, 10}, {30, 1}, {30, 6}} {
+		for _, early := range []int{1, 3} {
+			var a Agg
+			for i := range 2000 {
+				s := 35
+				switch x := i % 100; {
+				case x < early:
+					s = 7 + i/100
+				case x < 10:
+					s = 36 + i%60
+				}
+				a.add(Call{Answered: true, Seconds: billed(s, plan[0], plan[1])}, 1, 2, false, false)
+			}
+			if s, sec := a.sameLength(); s < .8 || sec < 34 || sec > 40 {
+				t.Errorf("%d/%d, %d%% hang up: %.0f%% at %d", plan[0], plan[1], early, s*100, sec)
+			}
+		}
+	}
+	// Nobody hangs up, and the whole seconds fall on both sides. No plan has a
+	// minimum of 35 seconds, so it is seen beside long calls too.
+	for _, long := range []int{0, 100} {
+		var a Agg
+		for i := range 400 + long {
+			s := 35 + i%10/9
+			if i >= 400 {
+				s = 200
+			}
+			a.add(Call{Answered: true, Seconds: s}, 1, 2, false, false)
+		}
+		if s, sec := a.sameLength(); s < .75 || sec != 35 {
+			t.Errorf("35 or 36 seconds and %d long calls: %.0f%% at %d", long, s*100, sec)
+		}
+	}
+}
+
+// Short calls and long talks are one pile below two minutes when the minimum is
+// a minute or more.
+func TestAMinimumBesideLongTalksIsNotARecording(t *testing.T) {
+	for _, plan := range [][2]int{{60, 60}, {60, 6}, {60, 1}, {90, 60}, {120, 60}, {120, 6}, {120, 1}} {
+		r := rand.New(rand.NewPCG(uint64(plan[0]), uint64(plan[1])))
+		var a Agg
+		for i := range 2000 {
+			s := talk(r, 300, .4)
+			if i%10 < 4 {
+				s = 10 + r.IntN(36) // voicemail, or nobody has time
+			}
+			a.add(Call{Answered: true, Seconds: billed(s, plan[0], plan[1])}, 1, 2, false, false)
+		}
+		if s, sec := a.sameLength(); s > .05 {
+			t.Errorf("%d/%d: %.0f%% at %d", plan[0], plan[1], s*100, sec)
+		}
+	}
+	// No call is under two minutes, so there is no length to look at.
+	var a Agg
+	for range 200 {
+		a.add(Call{Answered: true, Seconds: 200}, 1, 2, false, false)
+	}
+	if s, sec := a.sameLength(); s != 0 || sec != 0 {
+		t.Errorf("long calls only: %.0f%% at %d", s*100, sec)
+	}
+}
+
+// billed rounds a length up: at least first seconds, and then in steps.
+func billed(s, first, step int) int { return first + (max(s-first, 0)+step-1)/step*step }
 
 func TestShapeOfANumber(t *testing.T) {
 	for n, want := range map[uint64]bool{
@@ -804,6 +887,25 @@ func TestDistinctCount(t *testing.T) {
 		}
 		if got := float64(h.count()); math.Abs(got-float64(n)) > .1*float64(n) {
 			t.Errorf("%d distinct: got %.0f", n, got)
+		}
+	}
+}
+
+// Many numbers with as many calls each, and no room for all of them. The same
+// file must give the same report.
+func TestTopCallersAreTheSameEachTime(t *testing.T) {
+	var first []Caller
+	for i := range 20 {
+		b := NewBatch()
+		for n := range uint64(3 * topCallers) {
+			b.Add(Call{Customer: "x", From: e164(2125550000 + n/2), To: e164(4155550123)})
+		}
+		got := b.Results()[0].Callers
+		if i == 0 {
+			first = got
+		}
+		if len(got) != 10 || !slices.Equal(got, first) {
+			t.Fatalf("run %d: %+v, before %+v", i, got, first)
 		}
 	}
 }

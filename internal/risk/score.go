@@ -55,6 +55,7 @@ type Score struct {
 	// Empty is all of them.
 	Part      string `json:"part,omitempty"`
 	PartCalls int64  `json:"part_calls,omitempty"`
+	few       bool   // the part is without the calls that repeat
 }
 
 // A family is one independent kind of evidence. Each is capped, so no single

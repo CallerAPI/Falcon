@@ -13,5 +13,8 @@ func (s Score) Lead(calls int64) string {
 	if what == "" {
 		return ""
 	}
+	if s.few {
+		what += ", without the fifth and later calls to one number"
+	}
 	return fmt.Sprintf("Judged on the %d of %d calls %s", s.PartCalls, calls, what)
 }
