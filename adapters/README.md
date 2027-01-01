@@ -17,7 +17,7 @@ Falcon does not answer. Every adapter here does.
 
 | Platform | Adapter | Tested |
 | --- | --- | --- |
-| Asterisk 16 to 21, FreePBX, Issabel, VitalPBX, PBX in a Flash, Wazo | `asterisk/falcon.agi` (AGI) or `asterisk/falcon_ari.py` (ARI) | Real Asterisk 20 container in CI, plus an AGI harness |
+| Asterisk 16 to 21, FreePBX, Issabel, VitalPBX, PBX in a Flash, Wazo | `asterisk/falcon.agi` (AGI) or `asterisk/falcon_ari.py` (ARI) | Real Asterisk 20 container in CI for both, plus an AGI harness |
 | FreeSWITCH 1.10, FusionPBX | `freeswitch/falcon.lua` | Real FreeSWITCH 1.10 container with `mod_curl` in CI, plus a Lua harness |
 | Kamailio 5.x | `kamailio/falcon.cfg`, or `kamailio/falcon_async.cfg` for a busy proxy | Real Kamailio 5.5 container in CI, both routes |
 | OpenSIPS 3.x | `opensips/falcon.cfg`, or `opensips/falcon_async.cfg` for a busy proxy | Real OpenSIPS 3.6 container in CI, both routes |
@@ -267,7 +267,7 @@ and paste the same token Falcon runs with. Wazo: use
 `asterisk/extensions.conf` in a custom dialplan file and set the `Goto` to
 your inbound context.
 
-The ARI app is `asterisk/falcon_ari.py`. Install `ari` from
+The ARI app is `asterisk/falcon_ari.py`. Install `websocket-client` from
 `asterisk/requirements-ari.txt`. Set `FALCON_ARI_CONTEXT` to your inbound
 context (`from-pstn` on FreePBX). The app does not start without it.
 Point `Stasis(falcon,falcon-allowed-inbound,${EXTEN},1)` at it. A first
@@ -275,10 +275,14 @@ Stasis argument overrides `FALCON_ARI_CONTEXT` for that call. The same
 rule applies to both: never `from-internal`. The app refuses the
 FreePBX internal contexts.
 
+The app ends when Asterisk stops, so let systemd or another supervisor
+start it again. While it is not running, the `Goto` after `Stasis` in
+`asterisk/extensions.conf` continues new calls without a screen.
+
 ### Upgrade from an earlier example
 
 If you copied `extensions.conf` or the ARI example before this change,
-make two edits:
+make these edits:
 
 1. Change the context that allowed calls continue to. Use your inbound
    context: `from-pstn` on FreePBX, or the context that routes your DIDs
@@ -288,6 +292,9 @@ make two edits:
    add `Set(CHANNEL(hangup_handler_push)=falcon-hangup,s,1)` before
    `AGI(falcon.agi)` and add the `[falcon-hangup]` context from
    `asterisk/extensions.conf`.
+3. ARI only: replace the `Hangup()` after `Stasis` with a `Goto` to the
+   same inbound context. With `Hangup()`, Asterisk rejects every call while
+   the app is not running.
 
 ## FreeSWITCH
 

@@ -36,7 +36,7 @@ FALCON_LISTEN="127.0.0.1:${BRIDGE_PORT}" FALCON_SIP_LISTEN="127.0.0.1:${BRIDGE_S
 BRIDGE_PID=$!
 cleanup() {
   kill "$FALCON_PID" "$BRIDGE_PID" 2>/dev/null || true
-  docker rm -f falcon-e2e-kamailio falcon-e2e-opensips falcon-e2e-asterisk falcon-e2e-freeswitch >/dev/null 2>&1 || true
+  docker rm -f falcon-e2e-kamailio falcon-e2e-opensips falcon-e2e-asterisk falcon-e2e-asterisk-ari falcon-e2e-freeswitch >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 for port in "$PORT" "$BRIDGE_PORT"; do
@@ -244,6 +244,33 @@ if [ "${ASTERISK_E2E:-}" = "1" ]; then
   wait_port falcon-e2e-asterisk 5060 || true
   switch_check "asterisk real" falcon-e2e-asterisk 5060 403 410
   outcome_check "asterisk real" 21 22
+
+  # The same Asterisk with the ARI app, installed the way the README says.
+  # Until the app runs, the dialplan must continue the call.
+  echo "== asterisk ari (real, Alpine package)"
+  sed 's/^context=from-trunk-falcon$/&-ari/' adapters/e2e/asterisk/pjsip.conf >"$E2E_TMP/pjsip.conf"
+  docker rm -f falcon-e2e-asterisk-ari >/dev/null 2>&1 || true
+  docker run -d --name falcon-e2e-asterisk-ari "${AST_NET[@]}" \
+    -e FALCON_URL="${FALCON_IN_CONTAINER}" -e FALCON_TOKEN="$TOKEN" \
+    -e FALCON_ARI_CONTEXT=falcon-allowed-inbound \
+    -v "$PWD/adapters/asterisk/extensions.conf:/etc/asterisk/falcon-extensions.conf:ro" \
+    -v "$E2E_TMP/pjsip.conf:/etc/asterisk/pjsip.conf:ro" \
+    -v "$PWD/adapters/asterisk:/adapter:ro" \
+    falcon-e2e-asterisk >/dev/null
+  wait_port falcon-e2e-asterisk-ari 5060 || true
+  unscreened=$(/tmp/sipsend -to 127.0.0.1:5060 -from "$CLEAN" -wait 8s || true)
+  echo "app not running: allowed=${unscreened}"
+  if [ "$unscreened" != "410" ]; then
+    echo "asterisk ari, app not running: FAIL"; fail=1
+  fi
+  docker exec -d falcon-e2e-asterisk-ari sh -c '{ pip install -q --break-system-packages -r /adapter/requirements-ari.txt &&
+    exec python3 /adapter/falcon_ari.py; } >/proc/1/fd/1 2>&1'
+  for _ in $(seq 1 60); do
+    docker exec falcon-e2e-asterisk-ari wget -q -O /dev/null \
+      'http://127.0.0.1:8088/ari/applications/falcon?api_key=falcon:falcon' 2>/dev/null && break
+    sleep 1
+  done
+  switch_check "asterisk ari" falcon-e2e-asterisk-ari 5060 403 410
 fi
 
 # Real FreeSWITCH with mod_curl and mod_lua. A reject hangs up with

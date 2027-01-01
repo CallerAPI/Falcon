@@ -496,6 +496,12 @@ Fixed
   from reading which party a `Remote-Party-ID` names.
 - `GET /v1/risk` and the `customer_risk` webhook say `unknown` for calls with no
   caller ID. Before, they showed an empty number.
+- The Asterisk ARI app starts on Python 3. Before, it ended at once, because the
+  `ari` package does not import there. It now needs only `websocket-client`. Copy
+  `falcon_ari.py` and install `requirements-ari.txt` again.
+- The ARI example in `extensions.conf` continues a call when the ARI app is not
+  running. Before, Asterisk rejected every such call. If you copied it, replace
+  the `Hangup()` after `Stasis` as `adapters/README.md` says.
 - Upgrade note: if your switch removes `P-Asserted-Identity` from peers you do
   not trust, make it remove `Remote-Party-ID` from them too.
 - Upgrade note: a word such as `anonymous` in `P-Asserted-Identity` does not count
