@@ -193,6 +193,9 @@ Fixed
   large file is no longer written to the disk first. When a proxy in front of
   Falcon refuses the file, the page shows its status, not a JSON error, and it
   does not take a page of the proxy for imported numbers.
+- The page no longer takes a page of a proxy, such as a login page, for an
+  answer of Falcon. Before, it could say that a number is blocked or that a
+  setting is saved when the request never reached Falcon.
 - Number check: every import costs 1 credit per number, also for a number that
   you imported before. The page said that only new numbers cost a credit. Now
   it says the same as the README. The price did not change.

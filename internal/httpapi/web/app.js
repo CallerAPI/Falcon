@@ -21,12 +21,15 @@
     if (token) h["X-Falcon-Token"] = token;
     return h;
   }
-  // An error page of a proxy is not JSON, so read the text first.
+  // A page of a proxy is not JSON, so read the text first. Falcon always answers
+  // with an object. Anything else with a 200, such as a login page, is not from it.
   async function answer(res) {
     const raw = await res.text();
     let data = null;
-    if (raw) { try { data = JSON.parse(raw); } catch (e) { data = raw; } }
-    if (!res.ok) throw new Error((data && data.error) || res.status + " " + res.statusText);
+    try { data = JSON.parse(raw); } catch (e) { /* checked below */ }
+    // HTTP/2 has no status text.
+    if (!res.ok) throw new Error((data && data.error) || (res.status + " " + res.statusText).trim());
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("the answer did not come from Falcon");
     return data;
   }
   async function api(path, opts) {
@@ -903,8 +906,6 @@
         btn.disabled = true;
         try {
           const data = await answer(await fetch("/v1/numbercheck/import", { method: "POST", headers: headers(), body: fd }));
-          // A proxy can answer 200 with a page of its own. That is not a list of numbers.
-          if (!data || typeof data !== "object") throw new Error("the answer did not come from Falcon");
           toast("Numbers imported", "ok");
           this.paintNumbers(data);
         } catch (err) { toast(err.message, "bad"); }

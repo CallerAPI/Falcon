@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -441,17 +442,35 @@ func TestNumberCheckImportTooLargeComesBeforeTooSlow(t *testing.T) {
 }
 
 // An error page of a proxy is not JSON. The page reads each answer as text
-// first, and a page that comes with a 200 is not a list of numbers.
-func TestPageDoesNotExpectJSONInAnError(t *testing.T) {
-	js, err := fs.ReadFile(WebFS(), "web/app.js")
+// first, and takes only an object for an answer of Falcon. So each call of the
+// page must get an object, also when it is refused.
+func TestPageTakesOnlyAnObjectForAnAnswer(t *testing.T) {
+	raw, err := fs.ReadFile(WebFS(), "web/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(js), ".json()") {
+	js := string(raw)
+	if strings.Contains(js, ".json()") {
 		t.Error("app.js reads an answer with .json(), use answer()")
 	}
-	if !strings.Contains(string(js), `if (!data || typeof data !== "object") throw`) {
-		t.Error("the upload takes an answer that is not from Falcon for imported numbers")
+	_, answer, _ := strings.Cut(js, "async function answer(res) {")
+	answer, _, _ = strings.Cut(answer, "return data;")
+	if !strings.Contains(answer, `if (!data || typeof data !== "object" || Array.isArray(data)) throw`) {
+		t.Error("answer() takes a page of a proxy with a 200 for an answer of Falcon")
+	}
+
+	srv, _ := newTestServer(t)
+	calls := regexp.MustCompile(`\b(get|post|put|del)\("(/v1/[^"]+)"`).FindAllStringSubmatch(js, -1)
+	if len(calls) < 30 {
+		t.Fatalf("found %d calls in app.js, the page has more", len(calls))
+	}
+	method := map[string]string{"get": http.MethodGet, "post": http.MethodPost, "put": http.MethodPut, "del": http.MethodDelete}
+	for _, c := range calls {
+		w := do(t, srv, method[c[1]], c[2], "{}")
+		var data map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data == nil {
+			t.Errorf("%s %s: %d %q, want an object", method[c[1]], c[2], w.Code, w.Body)
+		}
 	}
 }
 
