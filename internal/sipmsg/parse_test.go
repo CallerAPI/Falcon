@@ -154,13 +154,16 @@ func TestCalledReadsTheRequestURIFirst(t *testing.T) {
 		"sip:+14155550177;npdi=yes;rn=+14155559999@10.0.0.5": dialed,
 		"tel:+14155550177;phone-context=+1":                  dialed,
 		"sip:4155550177@localhost":                           "+4155550177",
-		"sip:9991%2314155550177@10.0.0.5":                    "99912314155550177",
-		"sip:%2B14155550177@10.0.0.5":                        "+214155550177",
+		"sip:9991%2314155550177@10.0.0.5":                    "+999114155550177",
+		"sip:%2B14155550177@10.0.0.5":                        dialed,
 		"sip:+14155550177:14155550100@10.0.0.5":              dialed,
 		"sip:+14155550177@10.0.0.5;x=<sip:+14155550100@h>":   dialed,
 		"sip:+14155550177:secret@[2001:db8::5]:5060":         dialed,
 		"sip:[2001:db8::5]:5060":                             to,
-		"sip:+14155550177\"<x@10.0.0.5":                      dialed,
+		"sip:+14155550177\"<x@10.0.0.5":                      "",
+		"sip:%2A6714155550177@10.0.0.5":                      "+6714155550177",
+		"sip:9acct14155550100@10.0.0.5":                      "",
+		"sip:%61cct14155550100@10.0.0.5":                     to,
 		"sip:alice:14155550177@10.0.0.5":                     to,
 		"sip:unknown@localhost":                              to,
 		"sip:s@10.0.0.5":                                     to,
@@ -186,6 +189,18 @@ func TestCalledReadsTheRequestURIFirst(t *testing.T) {
 		"sip:9110@pbx.example":               to,
 		"sip:999@pbx.example":                to,
 		"sip:pbx.example;x=sip:911@10.0.0.5": to,
+		"sip:%2B911@10.0.0.5":                "+911",
+		"sip:%2b112@10.0.0.5":                "+112",
+		"sip:%2B911%3Balice@10.0.0.5":        to,
+		// The address starts the Request-URI. OpenSIPS and the call bridge take
+		// a second one in a parameter of a URN.
+		"<urn:service:sos>":                       "urn:service:sos",
+		"urn:service:sos;x=sip:" + dialed + "@h":  "urn:service:sos",
+		"urn:service:sosta;x=sip:911@h":           to,
+		"foo:" + to + "@h;x=sip:" + dialed + "@h": to,
+		"foo<urn:service:sos>bar":                 to,
+		"urn:service:sos..":                       to,
+		"urn:service:sos.police.":                 to,
 		// What FreeSWITCH gives for a service URN, and for a host alone. It
 		// sends each of these calls to the number in To.
 		"sip:nobody@service:sos":        to,
@@ -204,6 +219,71 @@ func TestCalledReadsTheRequestURIFirst(t *testing.T) {
 	}
 }
 
+// A name can hold the digits of a number, and so can a password or a domain. A
+// switch calls the name.
+func TestCalledIsNoName(t *testing.T) {
+	const number = "+14155550177"
+	for to, want := range map[string]string{
+		"<sip:alice911@pbx.example>":                    "",
+		"<sip:alice:911@pbx.example>":                   "",
+		"<sip:1-alice-12@pbx.example>":                  "",
+		"<sip:%61lice911@pbx.example>":                  "",
+		"<sip:911%3Aalice@pbx.example>":                 "",
+		"<sip:alice:" + number + "@pbx.example>":        "",
+		"<sip:acct14155550177@pbx.example>":             "",
+		"<sip:911.example>":                             "",
+		"<sip:pbx.example:911>":                         "",
+		"<urn:service:sos..>":                           "",
+		"<sip:911:pin22@pbx.example>":                   "911",
+		"<sip:%2B911@pbx.example>":                      "+911",
+		"<sip:911;phone-context=pbx.example@10.0.0.5>":  "911",
+		"<sip:" + number + ":pw12@pbx.example>":         number,
+		"<sip:+1(415)555-0177@pbx.example>":             number,
+		"<tel:+1-415-555-0177;phone-context=a.example>": number,
+	} {
+		// FreeSWITCH, a host alone, Asterisk, and a name with the digits.
+		for _, uri := range []string{"sip:nobody@service:sos", "sip:10.0.0.5:5060", "sip:s@localhost", "sip:alice911@10.0.0.5"} {
+			m, err := Parse("INVITE " + uri + " SIP/2.0\r\nTo: " + to + "\r\n\r\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := SnapshotFrom(m, "10.0.0.5").Called(""); got != want {
+				t.Errorf("%s, To %s: %q, want %q", uri, to, got, want)
+			}
+		}
+	}
+}
+
+// A host in To is no called number. A domain stays when there is no number at
+// all, because the telemetry redaction looks for it.
+func TestCalledNumberThatIsStored(t *testing.T) {
+	const number = "+14155550177"
+	for _, tc := range []struct{ uri, to, want string }{
+		{"sip:" + number + "@10.0.0.5", "<sip:pbx.example>", number},
+		{"sip:" + number + "@10.0.0.5", "<sip:10.0.0.9:5060>", number},
+		{"sip:%2B14155550177@10.0.0.5", "<sip:%2B14155550177@pbx.example>", number},
+		{"sip:s@10.0.0.5", "<sip:" + number + ":pw12@pbx.example>", number},
+		{"sip:10.0.0.5:5060", "<sip:pbx.example:5060>", "pbx.example"},
+		{"sip:10.0.0.5:5060", "<sip:10.0.0.9:5060>", ""},
+		{"sip:10.0.0.5:5060", "<sip:[2001:db8::5]:5060>", ""},
+		{"sip:10.0.0.5:5060", "<sip:[2001:db8::5]>", ""},
+		// What FreeSWITCH gives when the Request-URI has no user part.
+		{"sip:nobody@10.0.0.5:5080", "<sip:10.0.0.9>", ""},
+		{"sip:nobody@10.0.0.5:5080", "<sip:" + number + "@pbx.example>", number},
+		{"sip:nobody@service:sos", `"Police @ HQ" <urn:service:sos>`, ""},
+		{"sip:nobody@service:counseling", "<urn:service:counseling>", ""},
+		{"sip:911@10.0.0.5", "<urn:service:sos>", "911"},
+	} {
+		m, err := Parse("INVITE " + tc.uri + " SIP/2.0\r\nTo: " + tc.to + "\r\n\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := SnapshotFrom(m, "10.0.0.5").ToUser; got != tc.want {
+			t.Errorf("%s, To %s: %q, want %q", tc.uri, tc.to, got, tc.want)
+		}
+	}
+}
+
 // The bridge calls the user part of the Request-URI without a tech prefix, so
 // neither To nor the prefix counts. For a:b:c@host sipgo gives the user a:b.
 func TestCalledIsWhatTheBridgeDials(t *testing.T) {
@@ -218,7 +298,13 @@ func TestCalledIsWhatTheBridgeDials(t *testing.T) {
 		dialed + ";isub=1:" + signed: dialed,
 		"911":                        "911",
 		"1001":                       "1001",
-		"alice":                      "alice",
+		"alice":                      "",
+		"alice911":                   "",
+		"acct" + signed:              "",
+		"%2B911":                     "+911",
+		"%2B911%3Balice":             "",
+		"911;phone-context=+1":       "911",
+		"49.30.12.34":                "+49301234",
 		"":                           "9991911",
 	} {
 		if got := SnapshotFrom(m, "10.0.0.5").Called(user); got != want {
@@ -245,27 +331,29 @@ func TestCalledEmergencyService(t *testing.T) {
 		{"sip:s@pbx.example", `"urn:service:sos" <sip:` + number + `@pbx.example>`, number, number},
 		{"sip:s@pbx.example", "urn:service:sos <sip:" + number + "@pbx.example>", number, number},
 		{"sip:s@pbx.example", "<sip:" + number + "@pbx.example>;x=urn:service:sos", number, number},
-		{"sip:s@pbx.example", "urn:service:sos;x=<sip:" + number + "@pbx.example>", "s", "s"},
+		{"sip:s@pbx.example", "urn:service:sos;x=<sip:" + number + "@pbx.example>", "", "s"},
 		{"sip:s@pbx.example", "sip:" + number + "@pbx.example <urn:service:sos>", number, number},
 		{"sip:988@pbx.example", "<urn:service:sosta>", "988", "988"},
 		{"urn:service:sosta", "<sip:" + number + "@pbx.example>", number, number},
 		{"urn:service:sos;x=y", "<URN:service:sos.animal-control> ;tag=1", "urn:service:sos", ""},
 		// What the FreeSWITCH adapter gives. FreeSWITCH calls the user of To, so
 		// the URN counts only when To names an emergency service too.
-		{"sip:nobody@service:sos", "sip:<urn:service:sos>", "urn:service:sos", "urnservicesos"},
-		{"sip:nobody@service:sos", "sip:urn:service:sos", "urn:service:sos", "urnservicesos"},
-		{"sip:nobody@Service:SOS.police", "sip:Police <URN:Service:SOS.police>", "urn:service:sos", "police"},
-		{"sip:nobody@service:sos", `sip:"Police" <urn:service:sos>`, "urn:service:sos", "nobody"},
+		{"sip:nobody@service:sos", "sip:<urn:service:sos>", "urn:service:sos", ""},
+		{"sip:nobody@service:sos", "sip:urn:service:sos", "urn:service:sos", ""},
+		{"sip:nobody@Service:SOS.police", "sip:Police <URN:Service:SOS.police>", "urn:service:sos", ""},
+		{"sip:nobody@service:sos", `sip:"Police" <urn:service:sos>`, "urn:service:sos", ""},
+		{"sip:nobody@service:sos", `"Police @ HQ" <urn:service:sos>`, "urn:service:sos", ""},
+		{"sip:nobody@service:sos", `<urn:service:sos>;x="a@b"`, "urn:service:sos", ""},
 		{"sip:nobody@service:sos", "<sip:911@pbx.example>", "911", "911"},
 		{"sip:nobody@service:sos", "<sip:" + number + "@pbx.example>", number, number},
 		{"sip:nobody@service:sos", "<tel:" + number + ">", number, number},
 		{"sip:nobody@service:sos.police", "<sip:1001@pbx.example>", "1001", "1001"},
-		{"sip:nobody@service:sos", "<sip:alice@pbx.example>", "alice", "alice"},
+		{"sip:nobody@service:sos", "<sip:alice@pbx.example>", "", "alice"},
 		{"sip:nobody@service:sos", `"urn:service:sos" <sip:` + number + `@pbx.example>`, number, number},
 		{"sip:nobody@service:sos", "sip:" + number + "@pbx.example <urn:service:sos>", number, number},
-		{"sip:nobody@service:sos", "sip:<urn:service:sosta>", "urnservicesosta", "urnservicesosta"},
-		{"sip:nobody@service:sosta", "sip:<urn:service:sos>", "urnservicesos", "urnservicesos"},
-		{"sip:nobody@pbx.example", "sip:<urn:service:sos>", "urnservicesos", "urnservicesos"},
+		{"sip:nobody@service:sos", "sip:<urn:service:sosta>", "", "urn"},
+		{"sip:nobody@service:sosta", "sip:<urn:service:sos>", "", "urn"},
+		{"sip:nobody@pbx.example", "sip:<urn:service:sos>", "", "urn"},
 	} {
 		m, err := Parse("INVITE " + tc.uri + " SIP/2.0\r\nTo: " + tc.to + "\r\n\r\n")
 		if err != nil {
@@ -308,6 +396,8 @@ func TestCallerIsTheAddressAndNotTheName(t *testing.T) {
 		`Bob"foo:REAL:1@x"<sip:FAKE@x>`:          "",
 		`\"<sip:REAL:1@x>"<sip:FAKE@x>`:          "",
 		`Bob"Jr"<sip:REAL@x>`:                    real,
+		`<sip:REAL:pw12@x>`:                      real,
+		"<sip:%2B" + real[1:] + "@x>":            real,
 		`"" "<sip:REAL@x>" <sip:FAKE@x>`:         "",
 		`sip:FAKE@x";"<sip:REAL@x>;"`:            "",
 		`"Bob\" <sip:REAL@x>;p="<sip:FAKE@x>"`:   "",
@@ -356,6 +446,9 @@ func TestCallerWithoutAUserPart(t *testing.T) {
 		"<sip:alice>;tag=1":                     "alice",
 		"<sip:+13125550188@10.0.0.5>;tag=1":     "+13125550188",
 		"<sip:anonymous;phone-context=a.b@c.d>": "anonymous",
+		"<sip:%2B13125550188@10.0.0.5>;tag=1":   "+13125550188",
+		"<sip:+13125550188:pw12@10.0.0.5>":      "+13125550188",
+		"<sip:alice:+13125550188@10.0.0.5>":     "alice",
 	} {
 		m, err := Parse("INVITE sip:10.0.0.9 SIP/2.0\r\nFrom: " + uri + "\r\nTo: <sip:pbx.example>\r\nP-Asserted-Identity: " + uri + "\r\nRemote-Party-ID: " + uri + "\r\n\r\n")
 		if err != nil {

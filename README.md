@@ -1003,6 +1003,13 @@ points. If your switch changes the called number, let it ask Falcon first.
 On the call bridge, the called number is the one that Falcon calls. `To` counts
 there only when the Request-URI has no user part.
 
+A user part with a letter in it, such as `alice911`, is a name and not a number,
+and a password is not part of the number. When the Request-URI holds a name, a
+host, or a short number such as `988`, Falcon can not see that a signature was
+copied from the call that `To` names. Such a copy passes. `To` does not count for
+a name that starts with a digit and holds seven or more of them, such as
+`14155550100-pbx`. A signed call to it gets the 10 points.
+
 For an emergency call, `911`, `112` and each address of the `urn:service:sos`
 family, such as `urn:service:sos.police`, count as the same. In the Request-URI
 they count whatever `To` says, so `911` and `112` are never read as an
@@ -1011,10 +1018,10 @@ extension.
 FreeSWITCH is different for a service address. It sends a call to one to the
 user of `To`, or back to the number in `From` when `To` has no user. So behind
 FreeSWITCH, a service address in the Request-URI counts only when `To` has one
-too, or `911` or `112`. With the FreeSWITCH adapter, a service address only in
-`To` does not count. Asterisk 20.9.3 with PJSIP does not take a call with a
+too, or `911` or `112`. Asterisk 20.9.3 with PJSIP does not take a call with a
 `urn:` address, so Falcon does not see one there. Other versions of Asterisk are
-not tested.
+not tested. OpenSIPS 3.6 can not read a `urn:` address with the word `service` in
+capital letters, such as `urn:Service:sos`, and such a call gets the 10 points.
 
 Falcon compares the signed calling number with `P-Asserted-Identity`, or with
 `From` when that header is missing or hides the number. Ten digits also match

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ const (
 	// sosURN starts the address of each emergency service, such as
 	// urn:service:sos.police (RFC 5031).
 	sosURN = "urn:service:sos"
+	sosAny = sosURN + `(?:\.[a-z0-9-]+)*`
 )
 
 var (
@@ -47,11 +49,11 @@ var (
 	reReceived = regexp.MustCompile(`(?i)[;,\s]received=([0-9a-f:.]+)`)
 	// The user part as a North American switch sends it without the 1.
 	reTenDigits = regexp.MustCompile(`^([2-9]\d\d[2-9]\d{6})(?:[;@]|$)`)
-	// reSOS matches a To or a Request-URI whose address is an emergency
-	// service. The caller writes the name and the parameters, so the URN
-	// counts only in the first <>, or alone when no <> follows.
-	reSOS = regexp.MustCompile(`(?i)^\s*(?:(?:` + quoted + `|[^"<:]*)\s*<\s*` + sosURN + `(?:\.[a-z0-9.-]+)?\s*>|` +
-		sosURN + `(?:\.[a-z0-9.-]+)?\s*(?:;[^<]*)?$)`)
+	// reSOS matches a To whose address is an emergency service. The caller
+	// writes the name and the parameters, so the URN counts only in the first
+	// <>, or alone when no <> follows. A Request-URI has no name.
+	reSOS       = regexp.MustCompile(`(?i)^\s*(?:(?:` + quoted + `|[^"<:]*)\s*<\s*` + sosAny + `\s*>|` + sosAny + `\s*(?:;[^<]*)?$)`)
+	reCalledSOS = regexp.MustCompile(`(?i)^<?` + sosAny + `>?(?:;|$)`)
 	// FreeSWITCH gives sip:nobody@service:sos for urn:service:sos.
 	reNobody = regexp.MustCompile(`(?i)^sip:nobody@service:sos(?:\.|$)`)
 	// The parameter that says that a number lacks its 1.
@@ -123,9 +125,20 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 		SourceIP:    HostOnly(sourceIP),
 	}
 	s.FromUser, s.FromHost = callerUserHost(s.FromRaw)
-	s.ToUser, s.ToHost = uriUserHost(s.ToRaw)
-	if s.ToUser == "" {
+	// An older FreeSWITCH adapter puts sip: in front of a To that has a URN. With
+	// an @, To is a sip: address that the caller wrote.
+	if to := strings.TrimPrefix(s.ToRaw, "sip:"); reNobody.MatchString(s.RequestURI) && !strings.Contains(to, "@") && reSOS.MatchString(to) {
+		s.ToRaw = to
+	}
+	s.ToUser, s.ToHost = callerUserHost(s.ToRaw)
+	// FreeSWITCH writes nobody for a Request-URI with no user part.
+	if s.ToUser == "" && !strings.HasPrefix(s.RequestURI, "sip:nobody@") {
 		s.ToUser, s.ToHost = callerUserHost(s.RequestURI)
+	}
+	// With no number in both, a domain in To stays, because the telemetry
+	// redaction looks for that text. An IP address would read as a number.
+	if _, host := findURI(s.ToRaw); s.ToUser == "" && !strings.HasPrefix(host, "[") && net.ParseIP(hostOnly(host)) == nil {
+		s.ToUser, s.ToHost = uriUserHost(s.ToRaw)
 	}
 	s.PAIUser, _ = callerUserHost(s.PAIRaw)
 	s.RPIDUser, _ = callerUserHost(s.RPIDRaw)
@@ -218,7 +231,7 @@ func splitCaller(scheme, rest string) (user, host string) {
 // 8 to 15 digits. The plus stays when the switch sent one, or a 00.
 func (s Snapshot) FromAsSent() string {
 	_, user := findURI(s.FromRaw)
-	user = strings.TrimSpace(user)
+	user = userPart(strings.TrimSpace(user))
 	if strings.HasPrefix(user, "+") || strings.HasPrefix(user, "00") {
 		return s.FromUser
 	}
@@ -260,25 +273,23 @@ func (s Snapshot) Callers() (from, asserted, party string) {
 // number is read: a copy can put the signed number in the password or in a
 // second URI. An emergency call to a service URN gives urn:service:sos.
 // FreeSWITCH sends such a call to the user of To, so there To must name an
-// emergency service too. dialed is the user part that Falcon itself calls, or
-// empty when a switch routes the call.
+// emergency service too. A call to a name gives an empty text. dialed is the
+// user part that Falcon itself calls, or empty when a switch routes the call.
 func (s Snapshot) Called(dialed string) string {
 	if user, _, _ := strings.Cut(dialed, ":"); user != "" {
-		return NormalizeE164(user)
+		return calledNumber("tel", dialed) // It has no host, as a tel: address.
 	}
-	to, raw := s.ToUser, s.ToRaw
-	if reNobody.MatchString(s.RequestURI) && !strings.Contains(raw, "@") {
-		// The FreeSWITCH adapter puts sip: in front of a To that has a URN. With
-		// an @, To is a sip: address that the caller wrote.
-		raw = strings.TrimPrefix(raw, "sip:")
-	}
-	if reSOS.MatchString(raw) {
+	to := calledNumber(findURI(s.ToRaw))
+	if reSOS.MatchString(s.ToRaw) {
 		to = sosURN
 	}
-	m := reBareURI.FindStringSubmatch(s.RequestURI)
-	if m == nil {
+	// The address starts the Request-URI. A second one in a parameter of a URN
+	// is not called.
+	uri := strings.TrimPrefix(s.RequestURI, "<")
+	m := reBareURI.FindStringSubmatch(uri)
+	if m == nil || !strings.HasPrefix(uri, m[0]) {
 		switch {
-		case reSOS.MatchString(s.RequestURI):
+		case reCalledSOS.MatchString(s.RequestURI):
 			return sosURN
 		case strings.EqualFold(s.RequestURI, "<null>"):
 			// Kamailio before 6.0 writes this for an address that it can not
@@ -289,15 +300,38 @@ func (s Snapshot) Called(dialed string) string {
 		return to
 	}
 	rest, _, _ := strings.Cut(m[2], ":")
-	switch number, _, _ := strings.Cut(rest, "@"); number {
+	user := userPart(rest)
+	switch user {
 	case "911", "+911", "112", "+112":
-		return number
+		return user
 	}
-	user, _ := splitCaller(m[1], rest)
-	if len(user) < 7 || unicode.IsLetter(rune(rest[0])) {
+	number, _ := splitCaller(m[1], rest)
+	if to != "" && (len(number) < 7 || strings.IndexFunc(user, unicode.IsLetter) == 0) {
 		return to
 	}
-	return user
+	return calledNumber(m[1], rest)
+}
+
+// calledNumber is the number of a called address. A name can hold the digits
+// of a signed number, as alice911 does, so a name gives none.
+func calledNumber(scheme, rest string) string {
+	if strings.ContainsFunc(userPart(rest), unicode.IsLetter) {
+		return ""
+	}
+	number, _ := splitCaller(scheme, rest)
+	return number
+}
+
+// userPart is the user part of an address without its parameters and its
+// password. An escape such as %2B stands for its character.
+func userPart(rest string) string {
+	if i := strings.IndexAny(rest, "@:;?"); i >= 0 {
+		rest = rest[:i]
+	}
+	if user, err := url.PathUnescape(rest); err == nil {
+		return user
+	}
+	return rest
 }
 
 // findURI returns the scheme of the address in raw and the text behind it. The
@@ -370,10 +404,7 @@ func NormalizeE164(num string) string {
 	if n == "" {
 		return ""
 	}
-	if i := strings.IndexAny(n, ";?"); i >= 0 {
-		n = n[:i]
-	}
-	n = strings.TrimPrefix(n, "tel:")
+	n = userPart(strings.TrimPrefix(n, "tel:"))
 	hasPlus := strings.HasPrefix(n, "+") || strings.HasPrefix(n, "00")
 	var b strings.Builder
 	if strings.HasPrefix(n, "+") {

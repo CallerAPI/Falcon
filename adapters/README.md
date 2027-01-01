@@ -301,6 +301,20 @@ The script hangs up when the action is `reject` or `challenge`.
 FusionPBX: add a dialplan entry with `lua falcon.lua` as the first action
 of the inbound route.
 
+FreeSWITCH does not route a call to `urn:service:sos` by that address. It looks
+up the user of `To`, and when `To` has the service address too, the caller's own
+number. If you take such calls, put a rule for them in front of the others, with
+`lua falcon.lua` as its first action:
+
+```xml
+<condition field="${sip_req_uri}" expression="(?i)^nobody@service:sos(\.[a-z0-9-]+)*$"/>
+<condition field="${sip_to_uri}" expression="(?i)^nobody@service:sos(\.[a-z0-9-]+)*$">
+```
+
+Keep both conditions. With a number in `To`, Falcon compares the signature with
+that number, so the rule must not take such a call. With `911` or `112` in `To`,
+FreeSWITCH calls that number, and your rule for it takes the call.
+
 ## Kamailio
 
 1. Load `http_client.so` and `jansson.so`.

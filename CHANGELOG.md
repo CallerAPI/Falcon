@@ -416,11 +416,36 @@ Fixed
   extension. A signed call to an extension with one of these numbers, with the
   signed number only in `To`, gets the 10 points of `shaken_unverifiable`.
   Before, it got none, and neither did a signature copied to a call to `911`.
-- Upgrade note: with the FreeSWITCH adapter, a service address only in `To` does
-  not count. A call to a name or a host, with that address signed and only in
-  `To`, gets the 10 points of `shaken_unverifiable`. So does a call to a service
-  address with a name, a host or another short number in `To`. Before, they got
+- Upgrade note: behind FreeSWITCH, a call to a service address with a name, a
+  host or another short number in `To` gets the 10 points of
+  `shaken_unverifiable`. Before, it got none.
+- The FreeSWITCH adapter hands over a `urn:` address in `To` as the caller sent
+  it. So a signed emergency call passes with any name in `To`, also one with an
+  `@`, and a service address only in `To` counts as it does behind Kamailio: a
+  call to a name or a short number passes, also with a copied signature. Copy the
+  new `falcon.lua` to get this. With the older file, such calls get 10 points.
+- A signature for a number or for an emergency service no longer passes for a
+  name that holds its digits, such as `alice911`, or for a name with the number as
+  its password. An honest call with a password behind the number passes, and so
+  does one with `%2B` in place of the plus. Both are read in `From` too, where
+  such a call failed the check. Ten digits with a password still do not match a
+  signed number with a 1 in front.
+- Upgrade note: a signed call to an account name with the number in front, such as
+  `14155550100-pbx`, gets the 10 points of `shaken_unverifiable`. Before, it got
   none.
+- Upgrade note: a caller ID such as `alice:+14155550123` is the name `alice`.
+  With a signature for that number, the check fails. Before, it passed.
+- Only the address at the start of the Request-URI counts. Before, a number in a
+  parameter of a `urn:` address counted too.
+- The OpenSIPS adapter `falcon.cfg` sends `<null>` for a Request-URI that OpenSIPS
+  can not read, as Kamailio before 6.0 does. Copy the new file to get this.
+  Upgrade note: a `urn:` address with the word `service` in capital letters is one
+  of them, so such a call gets the 10 points of `shaken_unverifiable`.
+  `falcon_async.cfg` did not change, because OpenSIPS drops such a call there
+  before it asks Falcon.
+- The called number of a call to `urn:service:sos` is empty behind FreeSWITCH
+  too. Before, it was `urnservicesos` or the name in `To`. When `To` has only a
+  host, Falcon stores the number of the Request-URI, and never an IP address.
 - On the call bridge, a signature counts for the number that Falcon calls. A
   signed call to `911`, or to a number with a national zero, passes behind a tech
   prefix too.

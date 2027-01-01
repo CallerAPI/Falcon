@@ -89,7 +89,7 @@ local function fs_curl(args)
 end
 
 local lastBody
-local function run(caller, callee)
+local function run(caller, callee, to)
   local vars = {
     sip_invite_method = "INVITE",
     sip_req_uri = callee .. "@carrier.example",
@@ -98,7 +98,7 @@ local function run(caller, callee)
     -- Display name with quotes: the encoder must escape it.
     sip_full_from = '"Alice \\"A\\" Smith" <sip:' .. caller .. "@203.0.113.9>;tag=1",
     sip_from_uri = caller .. "@203.0.113.9",
-    sip_full_to = "<sip:" .. callee .. "@carrier.example>",
+    sip_full_to = to or "<sip:" .. callee .. "@carrier.example>",
     sip_to_uri = callee .. "@carrier.example",
     sip_call_id = "fs-e2e-" .. caller .. "@203.0.113.9",
     sip_user_agent = "e2e-harness/1.0 (space and 100% plain)",
@@ -140,10 +140,15 @@ local d, dh = run(deny, "+14155550100")
 local a, ah = run(clean, "+14155550100")
 print(string.format("denied: action=%s score=%s hangup=%s", d.falcon_action, d.falcon_score, tostring(dh)))
 print(string.format("allowed: action=%s score=%s hangup=%s", a.falcon_action, a.falcon_score, tostring(ah)))
-print("body: " .. tostring(lastBody))
+local body = lastBody
+print("body: " .. tostring(body))
+-- The address of an emergency service reaches Falcon as the caller sent it.
+run(clean, "911", '"Police @ HQ" <urn:service:sos>')
+local sos = lastBody:find('"To":"\\"Police @ HQ\\" <urn:service:sos>"', 1, true) ~= nil
+print("urn in To: " .. (sos and "unchanged" or lastBody))
 local ok = d.falcon_action == "reject" and dh ~= nil and a.falcon_action == "allow" and ah == nil
   and d["sip_h_X-Falcon-Action"] == "reject" and a["sip_h_X-Falcon-Action"] == "allow"
-  and lastBody:find('"From":"\\"Alice \\\\\\"A\\\\\\" Smith\\" <sip:', 1, true) ~= nil
-  and lastBody:find("100% plain", 1, true) ~= nil
+  and sos and body:find('"From":"\\"Alice \\\\\\"A\\\\\\" Smith\\" <sip:', 1, true) ~= nil
+  and body:find("100% plain", 1, true) ~= nil
 print("freeswitch lua adapter: " .. (ok and "PASS" or "FAIL"))
 os.exit(ok and 0 or 1)

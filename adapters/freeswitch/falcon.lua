@@ -24,14 +24,16 @@ local function first(...)
 end
 
 -- Falcon reads numbers from sip:, sips:, or tel: URIs. Sofia strips the
--- scheme from sip_from_uri, sip_to_uri, sip_req_uri, and sip_contact_uri.
+-- scheme from sip_from_uri, sip_to_uri, sip_req_uri, and sip_contact_uri. A
+-- urn: address, such as urn:service:sos, stays as it is.
 local function asSIP(v)
   if v == nil or v == "" then
     return ""
   end
   local lower = v:lower()
   if lower:find("<sip:", 1, true) or lower:find("<sips:", 1, true) or lower:find("<tel:", 1, true)
-    or lower:find("^%s*sips?:") or lower:find("^%s*tel:") then
+    or lower:find("^%s*sips?:") or lower:find("^%s*tel:")
+    or lower:find("<urn:", 1, true) or lower:find("^%s*urn:") then
     return v
   end
   return "sip:" .. v
