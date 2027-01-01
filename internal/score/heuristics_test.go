@@ -172,7 +172,11 @@ func TestHiddenCallerIDIsNoMismatch(t *testing.T) {
 		// A hidden word in the other headers contradicts no number either.
 		{number, "anonymous", "", "missing_identity"},
 		{number, "", "restricted", "missing_identity"},
-		{other, number, number, "from_pai_mismatch,from_rpid_mismatch,privacy_id_spoof,missing_identity"},
+		// One number in both headers counts once. Two numbers count twice.
+		{other, number, number, "from_pai_mismatch,privacy_id_spoof,missing_identity"},
+		{"trunk7", number, number, "from_pai_mismatch,privacy_id_spoof,missing_identity"},
+		{"trunk7", number, other, "from_pai_mismatch,from_rpid_mismatch,privacy_id_spoof,missing_identity"},
+		{other, "anonymous", number, "from_rpid_mismatch,missing_identity"},
 	} {
 		res := testEngine().Score(sipmsg.Snapshot{
 			Method: "INVITE", FromRaw: "x", FromUser: tc.from, PAIUser: tc.pai, RPIDUser: tc.rpid,
@@ -181,6 +185,15 @@ func TestHiddenCallerIDIsNoMismatch(t *testing.T) {
 		if got := res.Headers["X-Falcon-Reasons"]; got != tc.want {
 			t.Errorf("From %q, asserted %q, party %q: reasons %s, want %s", tc.from, tc.pai, tc.rpid, got, tc.want)
 		}
+	}
+}
+
+// From shows the name that P-Asserted-Identity has in front of the number.
+func TestPartyIDWithTheNumberOfAnAssertedName(t *testing.T) {
+	const number = "+1415" + "5550100"
+	res := testEngine().Score(sipmsg.Snapshot{FromUser: "alice", PAIUser: number, RPIDUser: number, FromIsPAIName: true}, Enrichment{})
+	if hasCode(res, "from_pai_mismatch") || hasCode(res, "from_rpid_mismatch") {
+		t.Errorf("reasons %+v", res.Reasons)
 	}
 }
 

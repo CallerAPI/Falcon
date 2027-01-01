@@ -1,7 +1,6 @@
 package risk
 
 import (
-	"cmp"
 	"hash/maphash"
 	"math"
 	"slices"
@@ -296,7 +295,6 @@ func (p *party) describe(all *period, now time.Time) Result {
 	r.rest, r.walk = all.blame()
 	for _, v := range all.callers {
 		if v.Calls -= v.extra; v.Calls > 1 {
-			v.Number = cmp.Or(v.Number, "unknown")
 			r.Callers = append(r.Callers, v)
 		}
 	}

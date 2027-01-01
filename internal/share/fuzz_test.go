@@ -55,6 +55,8 @@ func FuzzRedact(f *testing.F) {
 	f.Add("0\r\nDiversion: <tel:4155550999>, <tel:4155550777>\r\n\r\n", "", "")
 	f.Add("0\r\nb: <sip:4155550999@x>\r\n\r\n", "", "")
 	f.Add("0\r\nRemote-Party-ID: <sip:4155550999@x>;party=called\r\n\r\n", "", "")
+	f.Add("Remote-Party-ID:Jane <sip:alice@x>;party=called\r\n\r\n", "", "")
+	f.Add("To:\r\nX: 1", "", "")
 	// A stray quote hides the comma between the values.
 	f.Add("0\r\nDiversion: 5\" <sip:4155550999@x>, 6\" <sip:4155550777@x>\r\n\r\n", "", "")
 	// Punctuation inside the last seven digits of the called number.
@@ -135,12 +137,24 @@ func FuzzRedact(f *testing.F) {
 		if shownNumber(lines[0]) != "" && asciiLower(strings.Fields(raw)[0]) != "sip/2.0" {
 			t.Fatalf("number in the request line leaked: %q", lines[0])
 		}
-		for _, line := range lines[1:] {
+		subscriber := func(line string) bool {
 			name, value, _ := strings.Cut(line, ":")
 			name = strings.ToLower(strings.TrimSpace(name))
-			called := name == "remote-party-id" && strings.Contains(value, "party=called")
-			if (called || slices.Contains(subscriberHeaders, name)) && shownNumber(value) != "" {
+			return slices.Contains(subscriberHeaders, name) || name == "remote-party-id" && strings.Contains(value, "party=called")
+		}
+		for _, line := range lines[1:] {
+			if subscriber(line) && shownNumber(line) != "" {
 				t.Fatalf("forwarded number leaked: %q", line)
+			}
+		}
+		// A message can begin with such a header. Nothing more of it may show
+		// there than below a request line. A longer message can reach the 64 KB
+		// limit, and then the two are cut at different places.
+		if len(raw) < 4096 && strings.TrimSpace(raw[:min(1, len(raw))]) != "" {
+			s := newScrubber(digits(to), userPart(to))
+			below := strings.Split(s.sip("OPTIONS * SIP/2.0\r\n"+raw), "\r\n")[1]
+			if subscriber(below) && strings.TrimSpace(lines[0]) != strings.TrimSpace(below) {
+				t.Fatalf("the first line shows %q, below a request line %q", lines[0], below)
 			}
 		}
 		// The caller writes the first value and proxies add two more. The last

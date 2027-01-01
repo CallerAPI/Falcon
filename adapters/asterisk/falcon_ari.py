@@ -37,7 +37,7 @@ def screen(channel):
     headers = {}
     for name in ("From", "To", "Call-ID", "User-Agent", "P-Asserted-Identity", "Remote-Party-ID", "Identity", "Contact"):
         if name == "Remote-Party-ID" and "P-Asserted-Identity" in headers:
-            # The same number in both would count twice when From shows another one.
+            # A second number adds points, and an older Falcon counts even the same one twice.
             continue
         try:
             value = ari("GET", channel, "/variable", variable="PJSIP_HEADER(read,%s)" % name).get("value")

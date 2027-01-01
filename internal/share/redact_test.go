@@ -198,6 +198,8 @@ func TestRedactHidesEveryForwardedNumber(t *testing.T) {
 		{`Remote-Party-ID: "Doe, Jane" ` + a + ";screen=yes;Party=Called", "Remote-Party-ID: " + hidden + ";screen=yes;Party=Called"},
 		{"Remote-Party-ID: " + a + `;party=calling, "Jane" ` + b + ";party=called",
 			"Remote-Party-ID: " + hidden + ";party=calling, " + hidden + ";party=called"},
+		{`Remote-Party-ID: "Jane" ` + a + `;party="called"`, "Remote-Party-ID: " + hidden + `;party="REDACTED"`},
+		{`Remote-Party-ID: "Jane" ` + a + ";party = called", "Remote-Party-ID: " + hidden + ";party"},
 		{`Remote-Party-ID: "Bob" ` + a + ";party=calling", `Remote-Party-ID: "Bob" ` + a + ";party=calling"},
 		// A comma inside quotes or <> does not split a value.
 		{`Diversion: "Doe, \"JJ, Jane" ` + a + `;reason=away, "Roe, Rick" ` + b,
@@ -326,6 +328,7 @@ func TestRedactRequestURI(t *testing.T) {
 		{" \r\n\t\r\nINVITE sip:4155550999@c.example SIP/2.0", "INVITE sip:REDACTED@c.example SIP/2.0"},
 		// With no start line the first header is still a header.
 		{"Identity:a.b.c;ppt=shaken", "Identity: REDACTED"},
+		{"Remote-Party-ID:Jane <sip:alice@c.example>;party=called", "Remote-Party-ID: <sip:REDACTED@c.example>;party=called"},
 		{" \r\nTo:Jane<sip:4155550999@c.example>", "To: <sip:REDACTED@c.example>"},
 		// No user, so nothing to hide.
 		{"OPTIONS *", "OPTIONS *"},

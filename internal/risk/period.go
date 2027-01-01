@@ -1,6 +1,7 @@
 package risk
 
 import (
+	"cmp"
 	"math"
 	"time"
 )
@@ -90,6 +91,7 @@ func (p *period) milder(i int, judge func(*Agg) Score) Score {
 // the place of the smallest one and its count (Space-Saving). Of two that are as
 // small it is the lower number, so the same file gives the same report.
 func (p *period) count(c Call) {
+	c.From = cmp.Or(c.From, "unknown") // A caller can have that name too.
 	e, known := p.callers[c.From]
 	if !known {
 		e.Number = c.From

@@ -315,8 +315,11 @@ func (s scrubber) sip(raw string) string {
 		if full, ok := compact[canon]; ok {
 			canon = full
 		}
+		// Remote-Party-ID names the caller, or with party=called the
+		// subscriber. One header can hold both, and then both go.
+		called := calledPartyHeaders[canon] || canon == "remote-party-id" && strings.Contains(asciiLower(value), "called")
 		// A message with no start line can begin with one of these headers.
-		if i == 0 && !droppedHeaders[canon] && !calledPartyHeaders[canon] {
+		if i == 0 && !droppedHeaders[canon] && !called {
 			out = append(out, s.text(redactStartLine(line)))
 			continue
 		}
@@ -327,10 +330,7 @@ func (s scrubber) sip(raw string) string {
 		switch {
 		case droppedHeaders[canon]:
 			out = append(out, strings.TrimSpace(name)+": "+Redacted)
-		case calledPartyHeaders[canon], canon == "remote-party-id" && strings.Contains(asciiLower(value), "called"):
-			// Remote-Party-ID names the caller, or with party=called the
-			// subscriber. One header can hold both, and then both go.
-			//
+		case called:
 			// The rewrite keeps the host and the parameters. Both can hold a
 			// called user that is a name, so the pass over the result still
 			// has to run.

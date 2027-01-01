@@ -346,7 +346,8 @@ curl -X POST -H 'X-Falcon-Token: ...' -H 'Content-Type: application/json' \
   http://127.0.0.1:8090/v1/outcome
 ```
 
-The Asterisk and FreeSWITCH adapters do this from the hangup hook. The
+The Asterisk AGI script and the FreeSWITCH adapter do this from the hangup hook.
+The Asterisk ARI app does not. The
 Kamailio and OpenSIPS files show an optional hook in their comments. With
 outcomes, every screen sees the calling number's last hour: `caller_fanout` (30 different numbers,
 `FALCON_FANOUT_PER_HOUR`), `sequential_dialing` (5 consecutive numbers,
@@ -1029,6 +1030,11 @@ the signed number with a 1 in front, because North American switches often leave
 out the 1. With a plus, ten digits are a number abroad and do not match. A
 national number of another country does not match either, so send the country
 code.
+
+`P-Asserted-Identity` can hold two values, in one header or in two. An IMS core
+puts a name first and the number second, such as `<sip:alice@ims.example>` and
+`<tel:+12125550100>`. Falcon then reads the number. When the first value holds a
+number, Falcon reads that one, because a switch can show it as the caller.
 
 The switch never waits on a cold cache. A fetch that misses the per-call
 budget (`FALCON_SHAKEN_BUDGET`, default 400 ms) returns `No-TN-Validation`

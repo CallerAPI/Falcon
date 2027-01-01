@@ -14,6 +14,9 @@ import (
 const (
 	quoted = `"(?:\\.|[^"\\])*"`
 	scheme = `(?:sips?|tel):`
+	// display is the name in front of <>, and sipName a sip URI up to its @.
+	display = `\s*(?:` + quoted + `|[^"<>,;:@]*)\s*`
+	sipName = `sips?:([a-z][^\d\s<>"@]*(?:\d[^\d\s<>"@]*){0,6})@`
 	// sosURN starts the address of each emergency service, such as
 	// urn:service:sos.police (RFC 5031).
 	sosURN = "urn:service:sos"
@@ -31,6 +34,11 @@ var (
 		`(?:[^"<;:]*|(?:[^"<;]*[ \t])?(?:` + quoted + `[^"<;]*)?)<(sips?|tel):([^>]+)>(?:[^"\\]|` + quoted + `)*)$`)
 	// reFirstPAI matches two values when the first one is a URI without <>.
 	reFirstPAI = regexp.MustCompile(`(?is)^(\s*[^,<"\s]+:[^,<"]+),.*`)
+	// reNameTel matches two values in the order of RFC 3325 10.1 and 3GPP TS
+	// 24.229: a sip URI with a name, then the tel URI of the same user. A user
+	// part with seven digits is no name, because a switch can show it as a number.
+	reNameTel = regexp.MustCompile(`(?is)^(?:` + display + `<` + sipName + `[^<>"]*>|\s*` + sipName + `[^<>",;?\s]+)\s*,` +
+		`(?:` + display + `(<tel:[^<>"]+>)|\s*(tel:[^<>",\s]+))\s*$`)
 	// reParty matches the first entry of a Remote-Party-ID value and the text
 	// behind its address: a URI at the start with an @ or a ; in it, or the first
 	// <URI>. A comma ends the entry only behind the address, outside quotes and
@@ -102,6 +110,9 @@ type Snapshot struct {
 	SourceIP   string
 	// BCIDAssertion is an in-band compact JWS from X-BCID-Assertion.
 	BCIDAssertion string
+	// FromIsPAIName is set when From shows the name that stands in front of
+	// the number in P-Asserted-Identity.
+	FromIsPAIName bool
 }
 
 func SnapshotFrom(m *Message, sourceIP string) Snapshot {
@@ -110,7 +121,6 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 		RequestURI:  m.RequestURI,
 		FromRaw:     m.Get("From"),
 		ToRaw:       m.Get("To"),
-		PAIRaw:      reFirstPAI.ReplaceAllString(m.Get("P-Asserted-Identity"), "$1"),
 		RPIDRaw:     callingParty(m.All("Remote-Party-ID")),
 		Contact:     m.Get("Contact"),
 		CallID:      m.Get("Call-ID"),
@@ -140,7 +150,12 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 	if _, host := findURI(s.ToRaw); s.ToUser == "" && !strings.HasPrefix(host, "[") && net.ParseIP(hostOnly(host)) == nil {
 		s.ToUser, s.ToHost = uriUserHost(s.ToRaw)
 	}
+	var name string
+	s.PAIRaw, name = assertedID(m.All("P-Asserted-Identity"))
 	s.PAIUser, _ = callerUserHost(s.PAIRaw)
+	_, from := findURI(s.FromRaw)
+	from, _, _ = strings.Cut(from, "@")
+	s.FromIsPAIName = name != "" && strings.EqualFold(from, name)
 	s.RPIDUser, _ = callerUserHost(s.RPIDRaw)
 	s.BCIDAssertion = strings.TrimSpace(m.Get("X-BCID-Assertion"))
 	_, s.ContactHost = uriUserHost(s.Contact)
@@ -148,6 +163,22 @@ func SnapshotFrom(m *Message, sourceIP string) Snapshot {
 		s.ContactHost = hostOnly(s.Contact)
 	}
 	return s
+}
+
+// assertedID returns the P-Asserted-Identity to read. That is the first value,
+// or the tel URI behind a name, and then the name too. Two values stand in one
+// header or in two. The name must stand in the first header: a quote that opens
+// there and closes in the second header would hide the first address.
+func assertedID(values []string) (raw, name string) {
+	if len(values) == 0 {
+		return "", ""
+	}
+	both := strings.Join(values, ",")
+	// The bounds of a group that did not match are -1.
+	if m := reNameTel.FindStringSubmatchIndex(both); m != nil && max(m[3], m[5]) <= len(values[0]) {
+		return both[max(m[6], m[8]):max(m[7], m[9])], both[max(m[2], m[4]):max(m[3], m[5])]
+	}
+	return reFirstPAI.ReplaceAllString(values[0], "$1"), ""
 }
 
 // callingParty returns the first Remote-Party-ID that is not about the called

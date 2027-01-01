@@ -442,6 +442,40 @@ func TestSignedCallWithAHiddenCaller(t *testing.T) {
 	}
 }
 
+// An IMS core asserts a name and then the number of the same user. The signature
+// and the customer check read the number. From can show the number or the name. A
+// first value with a number is what a switch shows, so that one counts itself.
+func TestAssertedNameInFrontOfTheNumber(t *testing.T) {
+	x5u, trust, leafKey := testSigner(t, "8181", "Gateway Eight LLC")
+	srv, _ := newTestServer(t)
+	srv.Verifier = testVerifier(trust)
+	const number, other = "+1415" + "5550100", "+1415" + "5550199"
+	if w := do(t, srv, http.MethodPut, "/v1/customers", map[string]any{"id": "acme", "dids": []string{number}}); w.Code != http.StatusOK {
+		t.Fatalf("customer: %d %s", w.Code, w.Body.String())
+	}
+	const passed, failed = shaken.VerstatPassed, shaken.VerstatFailed
+	for _, tc := range []struct{ customer, from, first, want, reasons string }{
+		{"", number, "alice", passed, ""},
+		{"", "alice", "alice", passed, ""},
+		{"", "anonymous", "alice", passed, ""},
+		{"acme", number, "alice", passed, ""},
+		{"acme", "anonymous", "alice", passed, ""},
+		{"", "bob", "alice", passed, "from_pai_mismatch,privacy_id_spoof"},
+		{"", "911", "a911", passed, "from_pai_mismatch,privacy_id_spoof"},
+		{"", other, "alice", passed, "from_pai_mismatch,privacy_id_spoof,shaken_orig_mismatch"},
+		{"", number, other, failed, "from_pai_mismatch,privacy_id_spoof,shaken_verify_failed"},
+		{"", number, "911", failed, "from_pai_mismatch,privacy_id_spoof,shaken_verify_failed"},
+	} {
+		headers := "Privacy: id\r\nP-Asserted-Identity: <sip:" + tc.first + "@ex>\r\nP-Asserted-Identity: <tel:" + number + ">\r\n" +
+			"Identity: " + testIdentity(x5u, leafKey, "A") + "\r\n"
+		raw := strings.Replace(cleanInvite(tc.from, "Acme-SBC/1.0"), "Max-Forwards:", headers+"Max-Forwards:", 1)
+		res, err := srv.Screen(t.Context(), ScreenRequest{RawSIP: raw, SourceIP: "198.51.100.20", Customer: tc.customer})
+		if got := res.Headers["X-Falcon-Reasons"]; err != nil || res.Signals.Verstat != tc.want || got != tc.reasons {
+			t.Errorf("customer %q, From %s, asserted %s: %s, %s, want %s, %s, error %v", tc.customer, tc.from, tc.first, res.Signals.Verstat, got, tc.want, tc.reasons, err)
+		}
+	}
+}
+
 // A caller ID and its signature, copied to a call for another number. The copy
 // can keep the first number in To, so the Request-URI decides.
 func TestSignatureCopiedToAnotherCalledNumber(t *testing.T) {
@@ -512,7 +546,8 @@ func TestCallerWithTenDigits(t *testing.T) {
 		{signed, ten, abroad, "", failed, "from_pai_mismatch,privacy_id_spoof,shaken_verify_failed"},
 		{signed, abroad, ten, "", passed, "from_pai_mismatch,privacy_id_spoof,shaken_orig_mismatch"},
 		{signed, other, ten, "", passed, "from_pai_mismatch,privacy_id_spoof,shaken_orig_mismatch"},
-		{"", other, full, full, "", "from_pai_mismatch,from_rpid_mismatch,privacy_id_spoof,missing_identity"},
+		{"", other, full, full, "", "from_pai_mismatch,privacy_id_spoof,missing_identity"},
+		{"", other, ten, full, "", "from_pai_mismatch,privacy_id_spoof,missing_identity"},
 		{"", ten, abroad, "", "", "missing_identity"},
 	} {
 		headers := "Privacy: id\r\n"

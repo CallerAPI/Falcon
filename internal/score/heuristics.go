@@ -248,13 +248,15 @@ func (e *Engine) Score(s sipmsg.Snapshot, en Enrichment) Result {
 	if IsAnonymous(from) && HiddenCaller(s) == "" {
 		add("anonymous_from_no_pai", "identity", "Anonymous From with no caller in P-Asserted-Identity or Remote-Party-ID", 25)
 	}
-	if numbersDiffer(caller, asserted) {
+	paiDiffers := numbersDiffer(caller, asserted) && !s.FromIsPAIName
+	if paiDiffers {
 		add("from_pai_mismatch", "identity", "From user does not match P-Asserted-Identity", 35)
 	}
-	if numbersDiffer(caller, party) {
+	// Asterisk and Cisco Unified CM can write one number in both headers. It counts once.
+	if numbersDiffer(caller, party) && !sameNumber(asserted, party) {
 		add("from_rpid_mismatch", "identity", "From user does not match Remote-Party-ID", 20)
 	}
-	if hasPrivacyID(s.Privacy) && numbersDiffer(caller, asserted) {
+	if hasPrivacyID(s.Privacy) && paiDiffers {
 		add("privacy_id_spoof", "identity", "Privacy id with a From that does not match PAI", 25)
 	}
 

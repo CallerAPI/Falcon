@@ -885,7 +885,11 @@ func TestTopCallerWithNoNumberIsUnknown(t *testing.T) {
 	for range 2 {
 		e.Add(Call{Customer: "x", To: "+14155550123", At: start})
 	}
-	if got := e.Results(start)[0].Callers; len(got) != 1 || got[0].Number != "unknown" || got[0].Calls != 2 {
+	// A caller whose name is that word is no second entry.
+	for range 2 {
+		e.Add(Call{Customer: "x", From: "unknown", To: "4155550123", At: start})
+	}
+	if got := e.Results(start)[0].Callers; len(got) != 1 || got[0].Number != "unknown" || got[0].Calls != 4 {
 		t.Errorf("%+v", got)
 	}
 }

@@ -3,6 +3,8 @@ package sipmsg
 import (
 	"encoding/base64"
 	"encoding/json"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -413,7 +415,7 @@ func TestCallerIsTheAddressAndNotTheName(t *testing.T) {
 			t.Errorf("%s: From %q, as sent %q, asserted %q, party %q, want %q", header, s.FromUser, s.FromAsSent(), s.PAIUser, s.RPIDUser, want)
 		}
 	}
-	// P-Asserted-Identity can hold two values, and the first one counts.
+	// P-Asserted-Identity can hold two values. A number in the first one counts.
 	for _, second := range []string{", tel:" + fake, ",<sip:" + fake + "@x>", ` , "n" <sip:` + fake + "@x>"} {
 		m, _ := Parse("INVITE sip:10.0.0.9 SIP/2.0\r\nP-Asserted-Identity: sip:" + real + "@x" + second + "\r\n\r\n")
 		if got := SnapshotFrom(m, "10.0.0.5").PAIUser; got != real {
@@ -424,6 +426,103 @@ func TestCallerIsTheAddressAndNotTheName(t *testing.T) {
 	if got := SnapshotFrom(m, "10.0.0.5").PAIUser; got != "" {
 		t.Errorf("first value with another scheme: asserted %q", got)
 	}
+}
+
+// P-Asserted-Identity can hold a sip URI and the tel URI of the same user, in one
+// header or in two. Behind a name the tel URI counts. A number in the first value
+// counts itself, because a switch can show that one.
+func TestAssertedNameAndNumber(t *testing.T) {
+	const number, other = "+1312" + "5550188", "+1415" + "5550100"
+	const tel = "<tel:" + number + ">"
+	for _, tc := range []struct{ first, second, want string }{
+		// RFC 3325 10.1 and 3GPP TS 24.228.
+		{`"Cullen Jennings" <sip:fluffy@cisco.example>`, "tel:" + number, number},
+		{`"John Doe" <sip:user1_public1@home1.example>, <tel:+1-312-555-` + "0188>", "", number},
+		{"sip:alice@home1.example, tel:" + number, "", number},
+		{`"Doe, <tel:` + other + `>" <sips:doe,jane@home1.example;user=ip>`, `"Doe, Jane" ` + tel, number},
+		{"<sip:a555010@home1.example>", tel, number},
+		{"<sip:anonymous@anonymous.invalid>", tel, number},
+		{tel, "<sip:alice@home1.example>", number},
+
+		{"<sip:alice@home1.example>", "", "alice"},
+		{"<sip:alice@home1.example>", "<sip:" + number + "@home1.example>", "alice"},
+		{"<sip:alice@home1.example>, " + tel, "<tel:" + other + ">", "alice"},
+		{`"x, ` + tel + `" <sip:alice@home1.example>`, "", "alice"},
+		{`<sip:alice@home1.example>;x="` + tel + `"`, "", "alice"},
+		{"<sip:" + other + "@home1.example>", tel, other},
+		{"<sip:a" + other + "@home1.example>", tel, other},
+		{"<sip:a5550100@home1.example>", tel, "5550100"},
+		{"<sip:911@home1.example>", tel, "911"},
+		{`"Al\" <sip:` + other + "@home1.example>", `" <sip:alice@home1.example>, ` + tel, other},
+		{"<foo:alice@home1.example>", tel, ""},
+	} {
+		if s := asserting(t, "bob", tc.first, tc.second); s.PAIUser != tc.want || s.FromIsPAIName {
+			t.Errorf("%s / %s: asserted %q, From is the name %v, want %q", tc.first, tc.second, s.PAIUser, s.FromIsPAIName, tc.want)
+		}
+	}
+	// From can show the name. 911 is not the name a911.
+	for from, first := range map[string]string{"Alice": "alice", "user1_public1": "user1_public1", "bob": "", "911": "", "11": ""} {
+		for _, name := range []string{"alice", "user1_public1", "a911"} {
+			s := asserting(t, from, "<sip:"+name+"@home1.example>", tel)
+			if want := name == first; s.FromIsPAIName != want || s.PAIUser != number {
+				t.Errorf("From %s, asserted name %s: From is the name %v, asserted %q", from, name, s.FromIsPAIName, s.PAIUser)
+			}
+		}
+	}
+}
+
+// The Kamailio and OpenSIPS adapters send two headers as one value when their
+// patterns match, and else only the first header. In one value Falcon can not see
+// where the first header ended, so a broken display name would hide both.
+func TestAdaptersSendTwoAssertedHeaders(t *testing.T) {
+	const number, other = "+1312" + "5550188", "+1415" + "5550100"
+	const alice, tel, pipe = "<sip:alice@home1.example>", "<tel:" + number + ">", `"Pipe 5" Co" `
+	for _, file := range []string{"kamailio/falcon.cfg", "kamailio/falcon_async.cfg", "opensips/falcon.cfg", "opensips/falcon_async.cfg"} {
+		cfg, err := os.ReadFile("../../adapters/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(`P-Asserted-Identity\S* =~ '(.+)'`).FindAllSubmatch(cfg, -1)
+		if len(m) != 2 {
+			t.Fatalf("%s: %d patterns, want one for each header", file, len(m))
+		}
+		// Both switches ignore the case.
+		name, second := regexp.MustCompile("(?i)"+string(m[0][1])), regexp.MustCompile("(?i)"+string(m[1][1]))
+		for _, tc := range []struct{ first, second, want string }{
+			{`"Doe, \"Al\" <tel:` + other + `>" ` + alice, `"Doe, Al" ` + tel, number},
+			{"SIP:alice@home1.example;user=ip", "TEL:" + number, "alice"},
+			{"sip:alice@home1.example", "tel:" + number, number},
+			{pipe + alice, tel, "alice"},
+			{alice, pipe + tel, "alice"},
+			{"<sip:u" + other[1:] + "@home1.example>", pipe + tel, other},
+			{`"Al\" <sip:` + other + "@home1.example>", `" ` + alice + ", " + tel, other},
+			{"<sip:" + other + "@home1.example>", `"x`, other},
+			{alice + ", <tel:" + other + ">", tel, other},
+			{alice, "<tel:@>", "alice"},
+		} {
+			value := tc.first
+			if name.MatchString(tc.first) && second.MatchString(tc.second) {
+				value += "," + tc.second
+			}
+			if got := asserting(t, "bob", value, "").PAIUser; got != tc.want {
+				t.Errorf("%s: %s / %s: asserted %q, want %q", file, tc.first, tc.second, got, tc.want)
+			}
+		}
+	}
+}
+
+// asserting reads a call with one or two P-Asserted-Identity headers.
+func asserting(t *testing.T, from, first, second string) Snapshot {
+	t.Helper()
+	raw := "INVITE sip:10.0.0.9 SIP/2.0\r\nFrom: <sip:" + from + "@10.0.0.5>;tag=1\r\nP-Asserted-Identity: " + first + "\r\n"
+	if second != "" {
+		raw += "P-Asserted-Identity: " + second + "\r\n"
+	}
+	m, err := Parse(raw + "\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return SnapshotFrom(m, "10.0.0.5")
 }
 
 // A URI with a host and no user part names no caller. The called side keeps

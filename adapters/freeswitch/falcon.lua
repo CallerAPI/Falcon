@@ -61,8 +61,8 @@ local payload = {
     ["Call-ID"] = var("sip_call_id") or "",
     ["User-Agent"] = var("sip_user_agent") or "",
     ["P-Asserted-Identity"] = asserted,
-    -- Only without P-Asserted-Identity. The same number in both would count
-    -- twice when From shows another one.
+    -- Only without P-Asserted-Identity: a second number adds points, and an
+    -- older Falcon counts even the same one twice.
     ["Remote-Party-ID"] = asserted == "" and var("sip_Remote-Party-ID") or nil,
     Identity = var("sip_h_Identity") or "",
     ["X-BCID-Assertion"] = first(var("sip_h_X-BCID-Assertion"), var("sip_h_X-Bcid-Assertion")),

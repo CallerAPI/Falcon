@@ -88,7 +88,8 @@ Security
   `/v1/screen` can hold such a message.
 - Telemetry redacts a `Remote-Party-ID` with `party=called`. Before, the name of
   your subscriber in it was sent as it was, and so was a number that is not the
-  one in `To`. Upgrade if your switch sends this header.
+  one in `To`. Upgrade if your switch sends this header. It is redacted too when
+  it is the first line of a raw post with no request line.
 - Telemetry redacts the called number when bytes that are not UTF-8 stand
   between its digits. Before, such a number in a Call-ID, a User-Agent, a
   reason or another SIP header was sent as it was.
@@ -492,10 +493,24 @@ Fixed
   Asterisk AGI script sent it. Copy the adapter file again to get this. Such a
   call that shows another number in `From` then gets the 20 points of
   `from_rpid_mismatch`, as on the call bridge.
+- One number in both `P-Asserted-Identity` and `Remote-Party-ID` counts once.
+  Cisco Unified CM sends both headers by default, and Asterisk does with
+  `send_pai=yes` and `send_rpid=yes`. Before, a call with another number or an
+  account name in `From` got the 35 points of `from_pai_mismatch` and the 20 of
+  `from_rpid_mismatch`. Now it gets only the 35, so it scores 20 points lower.
+  With no signature and the default settings it was a `challenge` at 70, which the
+  inbound Asterisk AGI example and the SIP redirect listener drop, and is a `flag`
+  at 50.
+  The call bridge and a raw post get the same scores. With
+  `FALCON_BRIDGE_CARRY=suspicious`, the default, the bridge carried and recorded
+  such a call. Now it answers `503`, and the switch takes the next carrier. The
+  other adapters send only one of these headers, so nothing changes there. Two
+  different numbers still count both.
 - A `<` that does not close, or an empty first header, no longer keeps Falcon
   from reading which party a `Remote-Party-ID` names.
 - `GET /v1/risk` and the `customer_risk` webhook say `unknown` for calls with no
-  caller ID. Before, they showed an empty number.
+  caller ID. Before, they showed an empty number. Calls of a caller with the name
+  `unknown` are in the same entry.
 - The Asterisk ARI app starts on Python 3. Before, it ended at once, because the
   `ari` package does not import there. It now needs only `websocket-client`. Copy
   `falcon_ari.py` and install `requirements-ari.txt` again.
@@ -521,6 +536,16 @@ Fixed
   `Remote-Party-ID` the way SIP switches do, also with an unusual display name
   or parameter. A header with broken quotes or brackets that leaves a choice
   between two addresses is read as a hidden caller ID.
+- Falcon reads the number when `P-Asserted-Identity` holds a name and then a
+  `tel:` value, as an IMS core writes it (RFC 3325, 3GPP TS 24.229). Before, it
+  read only the name. A call that showed its own number got the 35 points of
+  `from_pai_mismatch`, and a valid signature counted as failed, which together
+  rejected it. A hidden caller ID of a customer that the switch names was
+  rejected too. A first value with a number still counts itself. The Kamailio and
+  OpenSIPS adapters now send the second header too when the first one has a name
+  and the second one a `tel:` number. When a display name in one of them has
+  broken quotes, they send only the first header, as before. Copy the adapter file
+  again to get this.
 - The dashboard offers no block or allow rule for a caller without a digit,
   such as `anonymous`. Such a rule could not be saved.
 - The fleet hub no longer sends its members counts for hidden callers. A member

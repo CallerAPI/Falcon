@@ -70,7 +70,18 @@ with an audio offer from one without. When a request has no
 `Content-Type` and no body, Falcon does not score the offer.
 
 Send `P-Asserted-Identity`. If the call has none, send `Remote-Party-ID`.
-Falcon reads the number behind a hidden caller ID there.
+Falcon reads the number behind a hidden caller ID there. The Asterisk and
+FreeSWITCH adapters send only the first `Remote-Party-ID` header. When that one
+names the called party, or is empty on Asterisk, Falcon judges the call as one
+without the header.
+
+An INVITE can have two `P-Asserted-Identity` headers, one with a name and one with
+the number. When the name is first, send both in one value with a comma between
+them. When the number is first, send only that header. Also send only the first
+header when a display name in one of them has broken quotes. Falcon can not see in
+one value where the first header ended, so it would read neither address. The
+Kamailio and OpenSIPS adapters do this. The Asterisk and FreeSWITCH adapters
+always send only the first one.
 
 A switch that signs the call on the way out, after the screen, sends what
 it will sign with. The INVITE it screens has no Identity header yet:
