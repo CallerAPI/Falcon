@@ -244,6 +244,15 @@ Fixed
   load. `GET /v1/stream` sends a message of the type `fas` for a false answer.
 - An opened call shows a longer transcript from your switch, and the reason of a
   scam recording, at once. Before, you could have to open the call again.
+- A new deny rule blocks at once, also after many reads that were cut off. A page
+  that you leave while it loads cuts off a read, and so does a switch that does
+  not wait for the answer. Before, such a read could in rare cases keep a
+  connection to the database on its old state until the next restart. Then a call
+  from a number that you had just denied could pass, the list of calls and the
+  Overview could stay without new calls, and the `-wal` file of the database
+  grew with each call. Falcon 0.9.65 to 0.9.143 have this fault.
+- Falcon now has SQLite 3.54.1. SQLite before 3.51.3 had a rare fault that could
+  damage a database such as Falcon's (https://sqlite.org/wal.html, section 11).
 - A recording that you start at the moment its transcript gets ready plays on.
   The transcript shows at the end of the recording. A paused one keeps its
   place.
