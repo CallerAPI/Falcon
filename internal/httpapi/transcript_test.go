@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -32,6 +33,8 @@ func TestTranscriptAttachesByCallID(t *testing.T) {
 			"Call-ID": "cx-call-9", "User-Agent": "dialer",
 		},
 	})
+	told, unsubscribe := srv.hub.subscribe()
+	defer unsubscribe()
 	w := do(t, srv, http.MethodPost, "/v1/voice/transcript", map[string]any{
 		"callid": "cx-call-9", "cli": "+13125550199", "transcript": "pay with gift cards",
 	})
@@ -43,6 +46,20 @@ func TestTranscriptAttachesByCallID(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &saved); err != nil || saved.EventID == 0 {
 		t.Fatalf("event: %s", w.Body.String())
+	}
+	// Recorded lists this call now, and the open pages have to hear it. They
+	// hear a longer text too, because a search can look for a word of it.
+	for _, longer := range []string{"", "pay with gift cards now"} {
+		if longer != "" {
+			do(t, srv, http.MethodPost, "/v1/voice/transcript", map[string]any{"callid": "cx-call-9", "transcript": longer})
+		}
+		heard := ""
+		for len(told) > 0 {
+			heard += string(<-told)
+		}
+		if !strings.Contains(heard, `"event_id":`+strconv.FormatInt(saved.EventID, 10)) {
+			t.Errorf("longer text %q: the open pages heard only %q", longer, heard)
+		}
 	}
 	ev := do(t, srv, http.MethodGet, "/v1/events/"+strconv.FormatInt(saved.EventID, 10), nil)
 	if ev.Code != http.StatusOK {
@@ -57,7 +74,7 @@ func TestTranscriptAttachesByCallID(t *testing.T) {
 	if err := json.Unmarshal(ev.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Voice.Transcript != "pay with gift cards" || out.Voice.CallID != "cx-call-9" {
+	if out.Voice.Transcript != "pay with gift cards now" || out.Voice.CallID != "cx-call-9" {
 		t.Fatalf("%+v", out.Voice)
 	}
 }

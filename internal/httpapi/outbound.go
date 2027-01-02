@@ -291,13 +291,14 @@ func (s *Server) classifyClip(sample store.VoiceSample, ev store.Event, wav []by
 	if err := s.Store.UpdateVoiceSample(ctx, sample); err != nil {
 		log.Printf("falcon voice store: %v", err)
 	}
-	if b, err := json.Marshal(map[string]any{"type": "voice", "event_id": ev.ID, "category": sample.Category, "score": sample.Score}); err == nil {
-		s.hub.publish(b)
-	}
 	if sample.Error == "" && voice.IsScamCategory(sample.Category) && sample.Score >= 0.7 {
 		if err := s.Store.NoteVoiceScam(ctx, ev.ID, sample.Category, sample.Score, sample.Summary); err != nil {
 			log.Printf("falcon voice reason: %v", err)
 		}
+	}
+	// The page reads the call again now, so the reason is stored before.
+	if b, err := json.Marshal(map[string]any{"type": "voice", "event_id": ev.ID, "category": sample.Category, "score": sample.Score}); err == nil {
+		s.hub.publish(b)
 	}
 	if sample.Error == "" && voice.IsScamCategory(sample.Category) && sample.Score >= 0.7 && s.Alerts != nil {
 		who := ev.From

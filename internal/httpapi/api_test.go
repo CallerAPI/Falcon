@@ -18,7 +18,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -196,6 +198,11 @@ func TestEventsFilterCursorPartiesHistogramCSVMetrics(t *testing.T) {
 	if len(page.Data) != 4 || page.Data[0].ID != first+4 || page.Data[3].ID != first+1 {
 		t.Fatalf("after %d: %+v", first, page.Data)
 	}
+	w = do(t, srv, http.MethodGet, "/v1/events?limit=10&range=1h&after="+itoa(first)+"&before="+itoa(first+2), nil)
+	_ = json.Unmarshal(w.Body.Bytes(), &page)
+	if len(page.Data) != 1 || page.Data[0].ID != first+1 {
+		t.Fatalf("only call %d: %+v", first+1, page.Data)
+	}
 
 	w = do(t, srv, http.MethodGet, "/v1/events?q=5550103", nil)
 	_ = json.Unmarshal(w.Body.Bytes(), &page)
@@ -311,6 +318,31 @@ func TestStreamSubscribesBeforeItOpens(t *testing.T) {
 	srv.Handler().ServeHTTP(flushFunc{httptest.NewRecorder(), func() { open = srv.hub.count(); cancel() }}, req)
 	if open != 1 {
 		t.Fatalf("%d subscribers when the first bytes go out, want 1", open)
+	}
+}
+
+// A message that is dropped while the stream goes on is lost, because the page
+// asks for what it missed only when a stream opens.
+func TestStreamOfASlowClientEnds(t *testing.T) {
+	srv, _ := newTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/v1/stream", nil).WithContext(ctx)
+	req.Header.Set("X-Falcon-Token", "secret")
+	w, burst := httptest.NewRecorder(), sync.OnceFunc(func() {
+		for i := range streamWait + 2 {
+			srv.hub.publish([]byte(strconv.Itoa(i)))
+		}
+	})
+	srv.Handler().ServeHTTP(flushFunc{w, burst}, req)
+	if ctx.Err() != nil {
+		t.Fatal("the stream goes on without the messages that did not fit")
+	}
+	if got := strings.Count(w.Body.String(), "data: "); got != streamWait || !strings.Contains(w.Body.String(), "data: "+strconv.Itoa(streamWait-1)+"\n") {
+		t.Errorf("%d messages before the end, want the first %d", got, streamWait)
+	}
+	if n := srv.hub.count(); n != 0 {
+		t.Errorf("%d subscribers after the end", n)
 	}
 }
 

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -31,12 +32,23 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case msg := <-ch:
+		case msg, ok := <-ch:
+			if !ok {
+				return
+			}
 			_, _ = fmt.Fprintf(w, "event: screen\ndata: %s\n\n", msg)
 			flusher.Flush()
 		case <-ping.C:
 			_, _ = fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		}
+	}
+}
+
+// CallChanged tells the open pages that a stored call got more: a recording or
+// a transcript (voice), or the mark of a false answer (fas).
+func (s *Server) CallChanged(kind string, eventID int64, callID string) {
+	if b, err := json.Marshal(map[string]any{"type": kind, "event_id": eventID, "call_id": callID}); err == nil {
+		s.hub.publish(b)
 	}
 }

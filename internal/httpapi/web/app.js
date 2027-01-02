@@ -503,6 +503,7 @@
       if (this.loading && !reset) return;
       this.stop();
       const mine = this.loading = new AbortController();
+      mine.changed = [];
       this.came = [];
       if (reset) this.list = null;
       try {
@@ -510,6 +511,7 @@
         if (this.loading !== mine) return;
         const data = res.data || [];
         this.next = res.next_before || 0;
+        $("#moreBtn").hidden = data.length < 60;
         if (reset) {
           // The stream was faster than the list with these.
           const rows = this.came.filter((r) => !data.length || r.id > data[0].id).concat(data);
@@ -518,28 +520,41 @@
           this.list = mine;
           const top = data.length ? data[0].id : 0;
           this.newest = Math.max(this.newest, top);
-          if (mine.opened) this.missed(top);
+          if (mine.opened) this.add(top, top);
+          mine.changed.forEach((id) => this.changed(id));
         } else {
           $("#callRows").insertAdjacentHTML("beforeend", data.map((r) => this.row(r)).join(""));
           $("#callRows").__html = null;
         }
-        $("#moreBtn").hidden = data.length < 60;
       } catch (e) {
         if (this.loading === mine) toast(e.message, "bad");
       } finally {
         if (this.loading === mine) this.loading = null;
       }
     },
-    // The stream opened. Add the calls that it did not bring, and leave the rest
-    // of the list as it is, because a proxy can cut the stream every minute.
-    async missed(after = this.newest) {
+    // The stream opened. It did not bring the calls since the newest one.
+    missed() {
+      if (this.loading && !this.list) this.loading.opened = true; // that list can be older than the stream
+      else this.add(this.grows() ? this.last() : this.newest, this.newest);
+    },
+    // A call gets its recording, its transcript and its mark as a false answer
+    // after the stream brought it. So an old call can be new in these lists.
+    grows() { return this.filter === "recorded" || this.filter === "fas" || state.q !== ""; },
+    changed(id) {
+      if (!this.grows()) return;
+      if (this.loading && !this.list) this.loading.changed.push(id);
+      else if (!$('#callRows [data-id="' + id + '"]')) this.add(id - 1, id, id + 1);
+    },
+    last() { return $("#moreBtn").hidden ? 0 : this.next; }, // Load more brings the calls below it
+    // Add the calls after this id, and leave the rest of the list as it is,
+    // because a proxy can cut the stream every minute. Up to known none is missing.
+    async add(after, known, before) {
       const list = this.list;
-      if (!list && this.loading) { this.loading.opened = true; return; } // that list can be older than the stream
       if (!list) return this.load(true);
-      const data = await get(this.query(500, "after", after)).then((r) => r.data || [], () => null);
+      const data = await get(this.query(500, "after", after) + (before ? "&before=" + before : "")).then((r) => r.data || [], () => null);
       if (this.list !== list) return; // a newer list has them
-      if (!data || data.length === 500) return this.load(true);
-      data.forEach((r) => this.live(r, true));
+      if (!data || (data.length === 500 && data[499].id > known)) return this.load(true);
+      data.forEach((r) => { if (r.id > this.last()) this.live(r, true); });
       if (data.length) this.newest = Math.max(this.newest, data[0].id);
     },
     paint(rows) {
@@ -573,6 +588,7 @@
       return !state.q || JSON.stringify(ev).toLowerCase().indexOf(state.q.toLowerCase()) >= 0;
     },
     live(msg, late) {
+      if (msg.event_id) this.changed(msg.event_id);
       if (msg.type || !msg.id) return;
       if (!late) this.newest = msg.id;
       if (!late && !this.matches(msg)) return; // Falcon has filtered the late ones, also by what the page does not know, such as a transcript
@@ -1386,7 +1402,7 @@
   }
 
   liveOn((msg) => {
-    if (msg.type === "voice" && Drawer.id && String(msg.event_id) === String(Drawer.id)) Drawer.refresh();
+    if (Drawer.id && String(msg.event_id) === String(Drawer.id)) Drawer.refresh();
   });
 
   health();

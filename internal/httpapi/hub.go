@@ -2,8 +2,14 @@ package httpapi
 
 import "sync"
 
-// hub fans one screened event out to every open /v1/stream. A slow client
-// drops messages rather than slowing the screen path.
+// streamWait is how many messages wait for one client. Calls are stored in
+// batches, so a batch of a busy switch arrives here at the same moment.
+const streamWait = 1024
+
+// hub fans one screened event out to every open /v1/stream. The stream of a
+// client that is too slow ends, rather than slowing the screen path. The page
+// then connects again and asks for what it missed. A message that is dropped
+// while the stream goes on would be lost.
 type hub struct {
 	mu   sync.Mutex
 	subs map[chan []byte]struct{}
@@ -14,7 +20,7 @@ func newHub() *hub {
 }
 
 func (h *hub) subscribe() (<-chan []byte, func()) {
-	ch := make(chan []byte, 64)
+	ch := make(chan []byte, streamWait)
 	h.mu.Lock()
 	h.subs[ch] = struct{}{}
 	h.mu.Unlock()
@@ -32,6 +38,8 @@ func (h *hub) publish(msg []byte) {
 		select {
 		case ch <- msg:
 		default:
+			delete(h.subs, ch)
+			close(ch)
 		}
 	}
 }

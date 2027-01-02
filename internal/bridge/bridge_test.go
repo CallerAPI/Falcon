@@ -89,6 +89,13 @@ func (c fakeControls) CarryAll(context.Context) bool       { return c.carryAll }
 type captureSink struct {
 	mu   sync.Mutex
 	recs []media.Recording
+	told []string
+}
+
+func (c *captureSink) CallChanged(kind string, eventID int64, callID string) {
+	c.mu.Lock()
+	c.told = append(c.told, fmt.Sprint(kind, " ", eventID, " ", callID))
+	c.mu.Unlock()
 }
 
 func (c *captureSink) IngestRecording(_ context.Context, rec media.Recording) {
@@ -2599,6 +2606,11 @@ func TestFASMonitorRecordsRingbackAfterAnswer(t *testing.T) {
 	waitFor(t, "the fas reason on the event", 5*time.Second, func() bool {
 		ev, _, _ := h.db.EventByCallID(context.Background(), callID)
 		return slices.ContainsFunc(ev.Reasons, func(r score.Reason) bool { return r.Code == "fas_ringback" })
+	})
+	waitFor(t, "the message to the open pages", 5*time.Second, func() bool {
+		h.sink.mu.Lock()
+		defer h.sink.mu.Unlock()
+		return slices.Contains(h.sink.told, fmt.Sprint("fas ", h.mediaRow(callID).EventID, " ", callID))
 	})
 }
 

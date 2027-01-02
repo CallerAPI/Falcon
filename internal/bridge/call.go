@@ -1054,6 +1054,9 @@ func (c *call) finish() {
 	}
 	if found && verdict.Kind != fas.Clean {
 		_ = c.s.calls.NoteReason(ctx, ev.ID, score.Reason{Code: "fas_" + string(verdict.Kind), Detail: fasDetail(verdict, row.FASAction), Category: "fas"})
+		if c.s.sink != nil {
+			c.s.sink.CallChanged("fas", ev.ID, c.id)
+		}
 	}
 	if found {
 		dur := 0

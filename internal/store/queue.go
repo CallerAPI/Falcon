@@ -50,15 +50,16 @@ func (s *SQLite) Queue(ev Event, done func(Event, error)) {
 
 // flush stores what is queued and returns when it is stored. Only one runs
 // at a time, so all calls that arrive while the database is busy go into
-// the next transaction together.
+// the next transaction together, and done runs in the order of the ids. The
+// dashboard takes the last id it got for the newest one.
 func (s *SQLite) flush() {
 	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
 	s.queueMu.Lock()
 	batch := s.queue
 	s.queue = nil
 	s.queueMu.Unlock()
 	err := s.insertBatch(batch)
-	s.flushMu.Unlock()
 	for _, q := range batch {
 		if err != nil {
 			q.ev.ID = 0

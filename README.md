@@ -1182,7 +1182,7 @@ All endpoints take the token. Ranges are `range=15m|1h|6h|24h|7d|30d` or
 | `GET /v1/compliance` | FCC autopilot mode, list state, and log. |
 | `GET|POST /v1/tracebacks`, `GET|POST /v1/tracebacks/{id}` | Traceback cases. Open one with `from`, `to`, `call_at` (UTC), `reference`, `window_minutes`, `requested_at`. Update `status` (`open` or `answered`), `answer`, `note`. |
 | `GET /v1/upstreams/report?month=YYYY-MM`, `GET /v1/upstreams/report.csv` | Traffic, blocks, and traceback cases per upstream for one month. |
-| `GET /v1/stream` | Server-sent events, one per screened request. |
+| `GET /v1/stream` | Server-sent events, one per screened request. A message with a `type` says that the call `event_id` got a recording or a transcript (`voice`) or is a false answer (`fas`). Falcon ends the stream of a client that is more than 1,024 messages behind. Connect again, and ask `GET /v1/events` with `after` for the rest. |
 | `POST /v1/reload` | Reload the IP intel table, the trust list, the CRL, and the rules. |
 | `GET /v1/settings`, `PUT /v1/settings` | Runtime settings: `mode`, `fas_mode`, `fcc_mode`, retention, raw SIP retention, recording retention, bridge sampling, and the three score levels. Telemetry is not a runtime setting. |
 | `GET /v1/alerts`, `GET|PUT /v1/alerts/settings`, `POST /v1/alerts/test` | Fired alerts, webhook and thresholds, a test message. |

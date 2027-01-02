@@ -59,9 +59,11 @@ type Controls interface {
 	CarryAll(ctx context.Context) bool
 }
 
-// Sink takes a finished recording into the voice pipeline.
+// Sink takes a finished recording into the voice pipeline, and tells the open
+// pages about a false answer. *httpapi.Server satisfies it.
 type Sink interface {
 	IngestRecording(ctx context.Context, rec media.Recording)
+	CallChanged(kind string, eventID int64, callID string)
 }
 
 // CallLog keeps bridged calls and reads routes. *store.SQLite satisfies it.

@@ -235,6 +235,15 @@ Fixed
   until the next load, and after a 502 of the proxy no new call came at all. You
   keep your place in the list, unless 500 calls or more came in the meantime.
   `GET /v1/events` takes `after`, an event `id`, for that.
+- The list of calls gets every call of a burst. Before, about 100 calls or more
+  at the same moment could lose some of them until the next load. Falcon ends
+  the `GET /v1/stream` of a client that is more than 1,024 messages behind, and
+  the page then asks for the rest.
+- With `Recorded`, `False answers` or a search on, a call shows as soon as it has
+  its recording, its transcript or its mark. Before, it showed after the next
+  load. `GET /v1/stream` sends a message of the type `fas` for a false answer.
+- An opened call shows a longer transcript from your switch, and the reason of a
+  scam recording, at once. Before, you could have to open the call again.
 - A recording that you start at the moment its transcript gets ready plays on.
   The transcript shows at the end of the recording. A paused one keeps its
   place.

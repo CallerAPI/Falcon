@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -361,6 +362,33 @@ func TestAudioClipRepeatDetectionAndClassification(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("query token accepted for audio upload: %d", rec.Code)
+	}
+}
+
+// The open page reads the call when it hears the verdict, and only then.
+func TestScamReasonIsStoredBeforeThePageHears(t *testing.T) {
+	srv, _ := newTestServer(t)
+	srv.VoiceProvider = &fakeProvider{}
+	told, unsubscribe := srv.hub.subscribe()
+	defer unsubscribe()
+	for i := range 10 {
+		id := fmt.Sprintf("scam-%d", i)
+		screenJSON(t, srv, outboundInvite("+13125550199", "+14155550200", id))
+		ev, _, _ := srv.Store.EventByCallID(context.Background(), id)
+		if _, _, err := srv.ingestAudio(context.Background(), testWAV(1.0), "", ev, id, ev.From, true); err != nil {
+			t.Fatal(err)
+		}
+		for heard := ""; !strings.Contains(heard, "Tax Collection"); {
+			select {
+			case msg := <-told:
+				heard = string(msg)
+			case <-time.After(3 * time.Second):
+				t.Fatal("the page hears no verdict")
+			}
+		}
+		if ev, _ = srv.Store.Get(context.Background(), ev.ID); !slices.ContainsFunc(ev.Reasons, func(r score.Reason) bool { return r.Code == "voice_scam" }) {
+			t.Fatalf("call %d: the page hears the verdict before its reason is stored", i)
+		}
 	}
 }
 

@@ -145,6 +145,7 @@ func (s *Server) handleVoiceTranscript(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.CallChanged("voice", sample.EventID, sample.CallID)
 	if line.Text != "" && s.Cfg.CallerAPIKey != "" && transcriptMarks.due(sample.CallID, line.Text, line.Final) {
 		go s.scoreTranscript(sample, line)
 	}

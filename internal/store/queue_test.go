@@ -75,6 +75,29 @@ func TestQueuedCallsWaitForABusyDatabase(t *testing.T) {
 	}
 }
 
+// The dashboard asks for the calls after the last id it got. A later batch
+// that is told first would hide the rest of this one.
+func TestQueuedCallsAreToldInOrder(t *testing.T) {
+	s, _ := openTest(t)
+	var order []string
+	late := make(chan struct{})
+	s.Queue(call("first"), func(Event, error) {
+		order = append(order, "first")
+		s.Queue(call("late"), func(Event, error) { order = append(order, "late"); close(late) })
+		go s.flush()
+		select {
+		case <-late:
+		case <-time.After(300 * time.Millisecond):
+		}
+	})
+	s.Queue(call("second"), func(Event, error) { order = append(order, "second") })
+	s.flush()
+	<-late
+	if got := strings.Join(order, " "); got != "first second late" {
+		t.Errorf("told in the order %s", got)
+	}
+}
+
 func TestQueuedCallIsFoundByCallID(t *testing.T) {
 	s, _ := openTest(t)
 	ctx := context.Background()
