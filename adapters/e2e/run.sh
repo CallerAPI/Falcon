@@ -2,7 +2,7 @@
 # Adapter end-to-end tests. Starts a Falcon with a token, one deny rule,
 # and the SIP redirect listener, plus a second Falcon in bridge mode, then
 # drives each adapter against them. Host parts need python3, curl, lua5.4,
-# and Go. The Kamailio and OpenSIPS parts need Docker and run only when
+# node, and Go. The Kamailio and OpenSIPS parts need Docker and run only when
 # KAMAILIO_IMAGE or OPENSIPS_IMAGE is set.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -96,6 +96,13 @@ if command -v lua5.4 >/dev/null; then
   add_offer_switch freeswitch
 else
   echo "lua5.4 not installed, skipped"
+fi
+
+echo "== telnyx call control"
+if command -v node >/dev/null; then
+  node adapters/e2e/telnyx_harness.js "http://127.0.0.1:${PORT}/v1/screen" "$DENY" "$CLEAN" || fail=1
+else
+  echo "node not installed, skipped"
 fi
 
 # Docker on Linux shares the host network, so the proxy reaches Falcon on

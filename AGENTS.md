@@ -64,6 +64,7 @@ Falcon and a real switch.
 | OpenSIPS | `adapters/opensips/falcon.cfg` | `include_file` and `route(falcon_screen)` on INVITE |
 | No script hook | none | `FALCON_SIP_LISTEN` and `FALCON_SIP_PEERS`. The switch routes the INVITE to Falcon as a redirect server |
 | Call bridge | none | `FALCON_SIP_MODE=bridge`. Add Falcon as a carrier and as a customer. See `adapters/README.md` |
+| Telnyx Call Control | `adapters/telnyx/falcon.js` | the Call Control webhook handler: `verify`, acknowledge, then `handle` |
 
 For outbound calls (the operator's own customers), set `falcon_direction=outbound`
 and `falcon_customer=<account id>` on the channel before the adapter runs,
