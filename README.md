@@ -1165,7 +1165,7 @@ All endpoints take the token. Ranges are `range=15m|1h|6h|24h|7d|30d` or
 | `POST /v1/screen` | Score one request. |
 | `GET /v1/overview` | The home screen in one request: protection state, totals, the latency Falcon adds, the trend, the items that need a decision, and the latest stopped callers. |
 | `POST /v1/insights/dismiss` | Hide one item of the overview for `hours` (default 24). Body: `key`, `hours`. |
-| `GET /v1/events` | Events. Filters: `verdict` (`blocked`, `flagged`, `allowed`, `stopped`), `recorded`, `fas`, `bridged`, `action`, `verstat`, `ip`, `spc`, `provider`, `fingerprint`, `direction`, `customer`, `number`, `q`. Cursor: `before`. |
+| `GET /v1/events` | Events. Filters: `verdict` (`blocked`, `flagged`, `allowed`, `stopped`), `recorded`, `fas`, `bridged`, `action`, `verstat`, `ip`, `spc`, `provider`, `fingerprint`, `direction`, `customer`, `number`, `q`. Cursors: `before` and `after`, each with an event `id`. |
 | `GET /v1/events/{id}` | One event with raw SIP, the verification result, the reasons in words, the bridged call, the recording URL, and the transcript turns. |
 | `GET /v1/events.csv` | CSV export with the same filters. |
 | `GET /v1/recordings/{id}.wav` | A recording. Range requests work, so the player can seek. |

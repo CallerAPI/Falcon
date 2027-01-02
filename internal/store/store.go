@@ -68,8 +68,8 @@ const (
 	VerdictStopped = "stopped"
 )
 
-// Filter narrows an event query. Zero values mean no constraint. BeforeID is
-// a cursor: rows with a smaller id, newest first.
+// Filter narrows an event query. Zero values mean no constraint. BeforeID and
+// AfterID are cursors: rows with a smaller or a larger id, newest first.
 type Filter struct {
 	From        time.Time
 	To          time.Time
@@ -91,6 +91,7 @@ type Filter struct {
 	FAS      bool
 	Bridged  bool
 	BeforeID int64
+	AfterID  int64
 	Limit    int
 }
 

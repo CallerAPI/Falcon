@@ -190,6 +190,12 @@ func TestEventsFilterCursorPartiesHistogramCSVMetrics(t *testing.T) {
 	if len(page.Data) != 3 {
 		t.Fatalf("second page: %d", len(page.Data))
 	}
+	w = do(t, srv, http.MethodGet, "/v1/events?limit=10&range=1h&after="+itoa(page.Data[0].ID), nil)
+	first := page.Data[0].ID
+	_ = json.Unmarshal(w.Body.Bytes(), &page)
+	if len(page.Data) != 4 || page.Data[0].ID != first+4 || page.Data[3].ID != first+1 {
+		t.Fatalf("after %d: %+v", first, page.Data)
+	}
 
 	w = do(t, srv, http.MethodGet, "/v1/events?q=5550103", nil)
 	_ = json.Unmarshal(w.Body.Bytes(), &page)
@@ -286,6 +292,28 @@ func TestMetricsTokenDoesNotOpenTheAPI(t *testing.T) {
 	}
 }
 
+type flushFunc struct {
+	*httptest.ResponseRecorder
+	flush func()
+}
+
+func (w flushFunc) Flush() { w.flush() }
+
+// The page asks for the calls it missed when the stream opens. A call after
+// that must come by the stream.
+func TestStreamSubscribesBeforeItOpens(t *testing.T) {
+	srv, _ := newTestServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/v1/stream", nil).WithContext(ctx)
+	req.Header.Set("X-Falcon-Token", "secret")
+	open := -1
+	srv.Handler().ServeHTTP(flushFunc{httptest.NewRecorder(), func() { open = srv.hub.count(); cancel() }}, req)
+	if open != 1 {
+		t.Fatalf("%d subscribers when the first bytes go out, want 1", open)
+	}
+}
+
 func TestStreamDeliversScreenedEvents(t *testing.T) {
 	srv, _ := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
@@ -313,10 +341,6 @@ func TestStreamDeliversScreenedEvents(t *testing.T) {
 		if strings.TrimSpace(line) == "" {
 			break
 		}
-	}
-	// The stream subscribes after its first frame.
-	for srv.hub.count() == 0 && ctx.Err() == nil {
-		time.Sleep(5 * time.Millisecond)
 	}
 	screen(t, srv, "192.0.2.7", cleanInvite("+19995550100", "friendly-scanner"))
 

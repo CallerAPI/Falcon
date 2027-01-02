@@ -230,8 +230,14 @@ Fixed
 - The list of calls follows the last filter and the last search. Before, it
   ignored a click or a search while it was loading, so it could show the calls
   of the filter or the number before.
+- The list of calls gets the calls that come while its live stream is not open,
+  for example while Falcon restarts behind a proxy. Before, they were missing
+  until the next load, and after a 502 of the proxy no new call came at all. You
+  keep your place in the list, unless 500 calls or more came in the meantime.
+  `GET /v1/events` takes `after`, an event `id`, for that.
 - A recording that you start at the moment its transcript gets ready plays on.
-  The transcript shows at the end of the recording.
+  The transcript shows at the end of the recording. A paused one keeps its
+  place.
 - The bar at the top fits in windows from 821 to 960 px wide. Before, the time
   range and `Ask Falcon` could be cut off.
 - Number check: every import costs 1 credit per number, also for a number that

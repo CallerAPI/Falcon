@@ -94,6 +94,8 @@ func TestWindowsDoNotUseTheIndexOnAction(t *testing.T) {
 		{Filter{Action: "allow"}, inOrder},
 		{Filter{Verdict: VerdictAllowed}, inOrder},
 		{Filter{}, inOrder},
+		{Filter{AfterID: 3}, "SEARCH events USING INTEGER PRIMARY KEY (rowid>?)"},
+		{Filter{AfterID: 3, Verdict: VerdictStopped}, "SEARCH events USING INTEGER PRIMARY KEY (rowid>?)"},
 	} {
 		c.f.From, c.f.To = time.Unix(1, 0), time.Unix(2, 0)
 		q, args := queryFor(c.f)

@@ -36,6 +36,7 @@ func filterFrom(r *http.Request) store.Filter {
 	}
 	f.Limit, _ = strconv.Atoi(q.Get("limit"))
 	f.BeforeID, _ = strconv.ParseInt(q.Get("before"), 10, 64)
+	f.AfterID, _ = strconv.ParseInt(q.Get("after"), 10, 64)
 	return f
 }
 

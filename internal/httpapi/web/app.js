@@ -176,18 +176,22 @@
   }
 
   // ---------- live stream ----------
-  const live = { subs: new Set(), es: null };
+  const live = { subs: new Set(), es: null, wait: 3000 };
   function liveOn(fn) { live.subs.add(fn); }
   function liveOff(fn) { live.subs.delete(fn); }
   function startLive() {
     if (live.es) return;
-    const es = new EventSource(withToken("/v1/stream"));
+    const es = live.es = new EventSource(withToken("/v1/stream"));
+    // What came while the stream was not open.
+    es.onopen = () => { live.wait = 3000; if (state.view.missed) state.view.missed(); Drawer.refresh(); };
+    // After an answer such as the 502 of a proxy, the browser does not ask
+    // again. A wrong token ends here too, so the wait grows to 30 seconds.
+    es.onerror = () => { if (es.readyState === 2) { live.es = null; setTimeout(startLive, live.wait); live.wait = Math.min(2 * live.wait, 30000); } };
     es.addEventListener("screen", (e) => {
       let msg;
       try { msg = JSON.parse(e.data); } catch (err) { return; }
       live.subs.forEach((fn) => { try { fn(msg); } catch (err) { /* one bad view must not stop the others */ } });
     });
-    live.es = es;
   }
 
   // ---------- charts ----------
@@ -447,6 +451,7 @@
   const VERDICTS = ["stopped", "blocked", "flagged"];
   const Calls = {
     title: "Calls",
+    newest: 0, // no call up to this id is missing
     mount(root, params) {
       this.filter = VERDICTS.indexOf(params.verdict) >= 0 ? params.verdict : params.recorded ? "recorded" : params.fas ? "fas" : params.direction === "outbound" ? "outbound" : "all";
       if (params.q !== undefined) { state.q = params.q; $("#search").value = state.q; }
@@ -470,7 +475,7 @@
       if (cache[key]) this.paint(cache[key].data, true);
       this.load(true);
     },
-    unmount() { liveOff(this.onLive); this.stop(); },
+    unmount() { liveOff(this.onLive); this.stop(); this.list = null; },
     rangeChanged() { this.load(true); },
     searchChanged() { history.replaceState(null, "", "#calls" + this.hashQuery()); this.load(true); },
     paintChips() { $$("#callChips [data-f]").forEach((b) => b.classList.toggle("on", b.dataset.f === this.filter)); },
@@ -485,11 +490,11 @@
       const s = p.toString();
       return s ? "?" + s : "";
     },
-    query(before) {
+    query(limit, cursor, id) {
       const p = new URLSearchParams(this.hashQuery().slice(1));
       p.set("range", state.range);
-      p.set("limit", "60");
-      if (before) p.set("before", String(before));
+      p.set("limit", limit);
+      if (id) p.set(cursor, id);
       return "/v1/events?" + p.toString();
     },
     // Falcon reads one list at a time, so a list that nobody waits for is stopped.
@@ -499,8 +504,9 @@
       this.stop();
       const mine = this.loading = new AbortController();
       this.came = [];
+      if (reset) this.list = null;
       try {
-        const res = await api(this.query(reset ? 0 : this.next), { signal: mine.signal });
+        const res = await api(this.query(60, "before", reset ? 0 : this.next), { signal: mine.signal });
         if (this.loading !== mine) return;
         const data = res.data || [];
         this.next = res.next_before || 0;
@@ -509,6 +515,10 @@
           const rows = this.came.filter((r) => !data.length || r.id > data[0].id).concat(data);
           remember("calls:" + this.cacheKey(), { data: rows });
           this.paint(rows);
+          this.list = mine;
+          const top = data.length ? data[0].id : 0;
+          this.newest = Math.max(this.newest, top);
+          if (mine.opened) this.missed(top);
         } else {
           $("#callRows").insertAdjacentHTML("beforeend", data.map((r) => this.row(r)).join(""));
           $("#callRows").__html = null;
@@ -519,6 +529,18 @@
       } finally {
         if (this.loading === mine) this.loading = null;
       }
+    },
+    // The stream opened. Add the calls that it did not bring, and leave the rest
+    // of the list as it is, because a proxy can cut the stream every minute.
+    async missed(after = this.newest) {
+      const list = this.list;
+      if (!list && this.loading) { this.loading.opened = true; return; } // that list can be older than the stream
+      if (!list) return this.load(true);
+      const data = await get(this.query(500, "after", after)).then((r) => r.data || [], () => null);
+      if (this.list !== list) return; // a newer list has them
+      if (!data || data.length === 500) return this.load(true);
+      data.forEach((r) => this.live(r, true));
+      if (data.length) this.newest = Math.max(this.newest, data[0].id);
     },
     paint(rows) {
       if (!rows.length) {
@@ -550,12 +572,15 @@
       }
       return !state.q || JSON.stringify(ev).toLowerCase().indexOf(state.q.toLowerCase()) >= 0;
     },
-    live(msg) {
-      if (msg.type || !msg.id || !this.matches(msg)) return;
+    live(msg, late) {
+      if (msg.type || !msg.id) return;
+      if (!late) this.newest = msg.id;
+      if (!late && !this.matches(msg)) return; // Falcon has filtered the late ones, also by what the page does not know, such as a transcript
       const box = $("#callRows");
       if ($('[data-id="' + msg.id + '"]', box)) return; // the list was faster than the stream
       if ($(".empty", box)) box.innerHTML = "";
-      box.insertAdjacentHTML("afterbegin", this.row(msg, true));
+      const below = late ? $$("[data-id]", box).find((r) => r.dataset.id < msg.id) : box.firstElementChild;
+      if (below) below.insertAdjacentHTML("beforebegin", this.row(msg, true)); else box.insertAdjacentHTML("beforeend", this.row(msg, true));
       box.__html = null;
       if (this.loading) this.came.unshift(msg);
     },
@@ -584,9 +609,13 @@
       if (!id) return;
       try {
         const ev = await get("/v1/events/" + id);
-        // Drawing a call again takes its recording back to the start.
-        if (this.audio && !this.audio.paused) return;
-        if (this.id === id && JSON.stringify(ev) !== JSON.stringify(this.ev)) this.render(ev);
+        // Drawing a call again stops its recording and takes it back to the start.
+        const a = this.audio, at = a && !a.ended ? a.currentTime : 0;
+        if (a && !a.paused) return;
+        if (this.id === id && JSON.stringify(ev) !== JSON.stringify(this.ev)) {
+          this.render(ev);
+          if (at && this.audio) this.audio.currentTime = at;
+        }
       } catch (e) { /* keep what is on screen */ }
     },
     close() {
@@ -1372,6 +1401,5 @@
     if (!e.persisted) return;
     startLive();
     if (state.view.onLive) state.view.rangeChanged(); // load the calls it missed
-    Drawer.refresh(); // and the transcript
   });
 })();

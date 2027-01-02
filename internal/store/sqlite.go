@@ -407,7 +407,13 @@ func queryFor(f Filter) (string, []any) {
 	}
 	q := selectEvents(false)
 	stopped := f.Action != "" && f.Action != "allow" || f.Verdict == VerdictBlocked || f.Verdict == VerdictFlagged || f.Verdict == VerdictStopped
-	if stopped && !f.From.IsZero() && f.Customer+f.IP+f.SPC+f.Provider+f.Fingerprint == "" {
+	if f.AfterID > 0 {
+		where = append(where, "id > ?")
+		args = append(args, f.AfterID)
+		// The newest calls are the end of the table. With an index SQLite
+		// reads the whole window to find them.
+		q += " NOT INDEXED"
+	} else if stopped && !f.From.IsZero() && f.Customer+f.IP+f.SPC+f.Provider+f.Fingerprint == "" {
 		// Few calls of a window are blocked or flagged. This index finds
 		// them without a look at the others. A customer, an address, a
 		// signer, a provider and a fingerprint have an index of their own,
